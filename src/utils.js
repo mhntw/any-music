@@ -1,0 +1,314 @@
+// 与界面状态无关的纯工具函数，独立于 App.vue，便于单独测试
+
+// 单个键最多 4MB，接近 localStorage 上限时提前拦截，避免写入失败后静默丢数据
+const MAX_STORAGE_BYTES = 4 * 1024 * 1024
+
+// 统一写入 localStorage：序列化或写入失败时广播事件，由界面提示用户
+export function saveJson(key, value) {
+  let text
+  try {
+    text = JSON.stringify(value)
+  } catch (_) {
+    notifyStorageFailed(key)
+    return false
+  }
+  if (typeof text !== 'string' || text.length > MAX_STORAGE_BYTES) {
+    notifyStorageFailed(key)
+    return false
+  }
+  try {
+    localStorage.setItem(key, text)
+    return true
+  } catch (_) {
+    notifyStorageFailed(key)
+    return false
+  }
+}
+
+function notifyStorageFailed(key) {
+  // 测试或非浏览器环境没有 window 时直接跳过
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent('storage-write-failed', { detail: key }))
+}
+
+// 会话缓存上限：按写入顺序淘汰最旧的，播放中的条目由调用方保护
+export const SESSION_CACHE_LIMIT = 200
+
+export function resolvedKey(track) {
+  return `${track?.source || 'kw'}:${track?.id || ''}`
+}
+
+export function guessTrackKey(track) {
+  return `${track?.source || ''}:${track?.id || ''}`
+}
+
+export function pruneCache(object, limit = SESSION_CACHE_LIMIT, keepKeys = []) {
+  let overflow = Object.keys(object).length - limit
+  if (overflow <= 0) return
+  for (const key of Object.keys(object)) {
+    if (overflow <= 0) break
+    if (keepKeys.includes(key)) continue
+    delete object[key]
+    overflow -= 1
+  }
+}
+
+// 带 TTL 和容量上限的简单缓存，统一各处的淘汰逻辑
+export function createTtlCache(ttl, limit) {
+  const map = new Map()
+  return {
+    get(key) {
+      const item = map.get(key)
+      if (!item || Date.now() - item.at > ttl) return undefined
+      return item.value
+    },
+    set(key, value) {
+      if (map.size >= limit) map.delete(map.keys().next().value)
+      map.set(key, { at: Date.now(), value })
+    },
+  }
+}
+
+// 把解析链返回的 via 收敛成播放条上的简短来源
+export function sourceLabelOf(via) {
+  const text = String(via || '')
+  if (text.startsWith('本地')) return '本地'
+  if (text.startsWith('B站')) return 'B站'
+  if (text.startsWith('QQ')) return 'QQ'
+  if (text.startsWith('酷我')) return '酷我'
+  if (text.startsWith('音源')) return '音源'
+  return ''
+}
+
+export function shuffleList(list) {
+  const copy = list.slice()
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+  }
+  return copy
+}
+
+// 按链接推断保存的扩展名
+export function pickExt(track, url) {
+  if (track?.source === 'bili' || String(url || '').includes('/stream?')) return '.m4a'
+  if (/\.flac(\?|$)/i.test(String(url || ''))) return '.flac'
+  if (/\.m4a(\?|$)/i.test(String(url || ''))) return '.m4a'
+  return '.mp3'
+}
+
+export function downloadFileName(track, url) {
+  return `${track.name} - ${track.singer}${pickExt(track, url)}`
+}
+
+// 合并本地音乐列表：按路径去重，新条目统一标记为 local
+export function mergeLocalTracks(existing, loaded) {
+  const seen = new Set(existing.map(item => item.path))
+  const added = (loaded || [])
+    .filter(item => item?.path && !seen.has(item.path))
+    .map(item => ({ ...item, source: 'local' }))
+  return [...existing, ...added]
+}
+
+// 不提供音质选择，按歌曲实际支持的档位从高到低请求。
+// 不用 FLAC：macOS WKWebView 里 FLAC seek 会落到错误位置，拖动进度条后歌词与声音不同步，
+// 320k 的实际听感差异很小，播放和下载都固定用 320k。
+const QUALITY_RANK = ['320k', '128k']
+
+export function pickQuality(track) {
+  const types = (track?.types || []).map(item => item.type || item.kind).filter(Boolean)
+  for (const level of QUALITY_RANK) {
+    if (types.includes(level)) return level
+  }
+  // QQ 搜索结果未标注档位，先按 320k 尝试，失败会自动回落到 128k
+  return track?.source === 'tx' ? '320k' : '128k'
+}
+
+export function normalizeUrl(value) {
+  if (typeof value === 'string') return /^https?:\/\//.test(value) ? value : ''
+  if (value && typeof value === 'object') {
+    const url = value.url || value.pic || value.cover || value.data
+    if (typeof url === 'string' && /^https?:\/\//.test(url)) return url
+  }
+  return ''
+}
+
+export function normalizeLyric(value) {
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object' && typeof value.lyric === 'string') return value.lyric
+  return ''
+}
+
+export function normalizeMusicUrl(value) {
+  if (typeof value === 'string') {
+    return { url: /^https?:\/\//.test(value) ? value : '', quality: '' }
+  }
+  if (value && typeof value === 'object' && typeof value.url === 'string') {
+    return { url: value.url, quality: value.quality || '' }
+  }
+  return { url: '', quality: '' }
+}
+
+export function formatTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const m = Math.floor(seconds / 60)
+  const s = Math.floor(seconds % 60)
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+// 播放队列循环推进：用于上一首/下一首，空列表返回 -1
+export function nextQueueIndex(currentIndex, step, length) {
+  if (!length) return -1
+  return (currentIndex + step + length) % length
+}
+
+// 顺序播放推进：到末尾返回 -1，表示停止而不是循环
+export function nextSequentialIndex(currentIndex, length) {
+  const next = currentIndex + 1
+  return next >= length ? -1 : next
+}
+
+// 校验本地恢复的上次播放记录，只接受带 id 的对象
+export function normalizeStoredTrack(value) {
+  if (!value || typeof value !== 'object' || !value.id) return null
+  return value
+}
+
+// 移除队列中的某一项，返回新数组；非法下标只做浅拷贝，保证调用方拿到的不是原数组
+export function removeQueueItem(list, index) {
+  const copy = Array.isArray(list) ? list.slice() : []
+  if (!Number.isInteger(index) || index < 0 || index >= copy.length) return copy
+  copy.splice(index, 1)
+  return copy
+}
+
+// 移除某一项后重新定位当前曲：
+// 移除当前曲时优先播同下标的下一首，已无下一首则回到末尾上一首
+export function nextIndexAfterRemove(currentIndex, removedIndex, newLength) {
+  if (!Number.isInteger(newLength) || newLength <= 0) return -1
+  if (currentIndex < 0) return -1
+  if (removedIndex < currentIndex) return currentIndex - 1
+  if (removedIndex > currentIndex) return currentIndex
+  return Math.min(currentIndex, newLength - 1)
+}
+
+// 队列排序：把 from 位置的歌曲移动到 to 位置，返回新数组
+export function moveQueueItem(list, from, to) {
+  const copy = Array.isArray(list) ? list.slice() : []
+  if (
+    !Number.isInteger(from) ||
+    !Number.isInteger(to) ||
+    from < 0 ||
+    to < 0 ||
+    from >= copy.length ||
+    to >= copy.length ||
+    from === to
+  ) {
+    return copy
+  }
+  const [item] = copy.splice(from, 1)
+  copy.splice(to, 0, item)
+  return copy
+}
+
+// 排序后同步当前播放下标，保证当前曲目本身不变
+export function moveIndexAfterReorder(currentIndex, from, to) {
+  if (currentIndex < 0) return -1
+  if (from === to) return currentIndex
+  if (currentIndex === from) return to
+  let index = currentIndex
+  if (from < currentIndex) index -= 1
+  if (to <= index) index += 1
+  return index
+}
+
+// 单曲播放：队列里已有则直接返回其下标，否则插到当前曲之后，不替换整个队列
+export function locateOrInsertTrack(list, track, currentIndex) {
+  const items = Array.isArray(list) ? list : []
+  if (!track?.id) return { list: items, index: -1 }
+  const key = resolvedKey(track)
+  const index = items.findIndex(item => resolvedKey(item) === key)
+  if (index >= 0) return { list: items, index }
+  const current = Number.isInteger(currentIndex) ? currentIndex : -1
+  // 播完新插入的歌后继续原队列的下一首，而不是直接跳到队尾
+  const at = current >= 0 && current < items.length ? current + 1 : 0
+  return {
+    list: [...items.slice(0, at), { ...track }, ...items.slice(at)],
+    index: at,
+  }
+}
+
+// 队列持久化上限：只保存当前曲附近的一段，避免超长队列占满存储
+const QUEUE_LIMIT = 200
+
+function queueLimitOf(limit) {
+  return Number.isInteger(limit) && limit > 0 ? limit : QUEUE_LIMIT
+}
+
+// 以当前曲结尾截取窗口：队列超长时也能保证恢复后仍指向同一首歌
+function queueWindow(list, currentIndex, limit) {
+  if (list.length <= limit) return { list, currentIndex }
+  const index = currentIndex >= 0 && currentIndex < list.length ? currentIndex : 0
+  const start = Math.max(0, Math.min(index - limit + 1, list.length - limit))
+  return {
+    list: list.slice(start, start + limit),
+    currentIndex: currentIndex >= 0 ? currentIndex - start : -1,
+  }
+}
+
+// 序列化队列：过滤非法条目并校正下标，供 localStorage 持久化使用
+export function serializeQueue(list, currentIndex, currentTime, limit = QUEUE_LIMIT) {
+  const source = Array.isArray(list) ? list : []
+  const sourceIndex = Number.isInteger(currentIndex) ? currentIndex : -1
+  const valid = []
+  let index = -1
+  for (let i = 0; i < source.length; i += 1) {
+    const track = normalizeStoredTrack(source[i])
+    if (!track) continue
+    if (i === sourceIndex) index = valid.length
+    valid.push(track)
+  }
+  const windowed = queueWindow(valid, index, queueLimitOf(limit))
+  const time = Number(currentTime)
+  return {
+    list: windowed.list,
+    currentIndex: windowed.currentIndex,
+    currentTime: Number.isFinite(time) && time > 0 ? time : 0,
+  }
+}
+
+// 解析持久化队列：容错非法 JSON、非法条目和越界下标
+export function parseStoredQueue(value, limit = QUEUE_LIMIT) {
+  let parsed = value
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value)
+    } catch (_) {
+      return null
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const source = Array.isArray(parsed.list) ? parsed.list : []
+  const sourceIndex = Number.isInteger(parsed.currentIndex) ? parsed.currentIndex : -1
+  const valid = []
+  const seen = new Set()
+  let index = -1
+  for (let i = 0; i < source.length; i += 1) {
+    const track = normalizeStoredTrack(source[i])
+    if (!track) continue
+    // 旧数据可能残留重复项，按 source:id 去重以保证列表 key 唯一
+    const key = resolvedKey(track)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (i === sourceIndex) index = valid.length
+    valid.push(track)
+  }
+  if (!valid.length) return null
+  const windowed = queueWindow(valid, index, queueLimitOf(limit))
+  const time = Number(parsed.currentTime)
+  return {
+    list: windowed.list,
+    currentIndex: windowed.currentIndex < 0 ? 0 : windowed.currentIndex,
+    currentTime: Number.isFinite(time) && time > 0 ? time : 0,
+  }
+}

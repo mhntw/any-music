@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf xdg-utils
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Verify tag matches project versions
+        run: |
+          node --input-type=commonjs - <<'NODE'
+          const fs = require('node:fs')
+          const tag = process.env.GITHUB_REF_NAME
+          if (!/^v\d+\.\d+\.\d+$/.test(tag)) {
+            throw new Error(`Invalid release tag: ${tag}`)
+          }
+          const expected = tag.slice(1)
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
+          const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'))
+          const conf = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'))
+          const cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8')
+          const cargoLock = fs.readFileSync('src-tauri/Cargo.lock', 'utf8')
+          const versions = {
+            'package.json': pkg.version,
+            'package-lock.json': lock.version,
+            'package-lock.json packages[""]': lock.packages?.['']?.version,
+            'tauri.conf.json': conf.version,
+            'Cargo.toml': /^version = "([^"]+)"/m.exec(cargo)?.[1],
+            'Cargo.lock': /name = "lx-music-tauri-lite"\nversion = "([^"]+)"/.exec(cargoLock)?.[1]
+          }
+          const errors = Object.entries(versions)
+            .filter(([, value]) => value !== expected)
+            .map(([file, value]) => `${file}: ${value}`)
+          if (errors.length) {
+            console.error(`Tag ${tag} does not match project versions:\n${errors.join('\n')}`)
+            process.exit(1)
+          }
+          console.log(`Release tag ${tag} matches all project versions`)
+          NODE
+
+      - run: npm test
+      - run: npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: '--target aarch64-apple-darwin'
+          - platform: macos-latest
+            args: '--target x86_64-apple-darwin'
+          - platform: ubuntu-22.04
+            args: ''
+          - platform: windows-latest
+            args: ''
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf xdg-utils
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Any Music ${{ github.ref_name }}'
+          releaseBody: 'Any Music ${{ github.ref_name }}'
+          releaseDraft: false
+          prerelease: false
+          generateReleaseNotes: true
+          tauriScript: npm run tauri:ci
+          uploadUpdaterJson: false
+          args: ${{ matrix.args }}

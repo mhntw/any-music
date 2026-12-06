@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "test": "for f in src/*.test.js; do node --test \"$f\" || exit 1; done",
-    "tauri": "node scripts/tauri.mjs"
+    "tauri": "node scripts/tauri.mjs",
+    "tauri:ci": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.12.5",

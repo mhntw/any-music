@@ -1,11 +1,14 @@
 <script setup>
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { ask } from '@tauri-apps/plugin-dialog'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import Sortable from 'sortablejs'
-import { pickFallbackTrack } from './match'
-import { formatTime, saveJson } from './utils'
+import { normalizeMatchText, pickFallbackTrack, searchSuggestionScore, splitSingers } from './match'
+import { formatTime, normalizeMusicUrl, pickQuality, saveJson } from './utils'
+// 常见歌曲/歌手库：OpenKG 网易云音乐知识图谱（CC-BY）+ 经典歌曲补充
+import commonMusic from './assets/common-music.json'
 import { useLocalMusic } from './useLocalMusic'
 import { usePlayer } from './usePlayer'
 import { useDownloads } from './useDownloads'
@@ -13,6 +16,8 @@ import { useLibrary } from './useLibrary'
 import { useGuess } from './useGuess'
 import { useSearch } from './useSearch'
 import { useNowPlaying } from './useNowPlaying'
+import SongList from './SongList.vue'
+import SettingPage from './SettingPage.vue'
 
 // 由 vite define 注入，取打包时 package.json 的版本号
 const appVersion = __APP_VERSION__
@@ -22,9 +27,26 @@ if (navigator.userAgent.includes('Macintosh')) {
   document.documentElement.dataset.os = 'macos'
 }
 
+// 内置常见歌曲/歌手库（热门榜单快照），用于离线搜索联想
+const COMMON_SUGGESTIONS = [
+  ...new Set(
+    commonMusic
+      .flatMap(item => [item?.name, ...splitSingers(item?.singer || '')])
+      .map(item => String(item || '').trim())
+      .filter(Boolean),
+  ),
+]
+
 const keyword = ref('')
 const searchInput = ref(null)
 const error = ref('')
+// 全局兜底：main.js 把未捕获的 Vue 异常和 Promise 拒绝转发到这里提示
+function onAppError(event) {
+  const text = String(event?.detail || '').trim()
+  if (text) error.value = text
+}
+onMounted(() => window.addEventListener('app-error', onAppError))
+onBeforeUnmount(() => window.removeEventListener('app-error', onAppError))
 // 错误提示自动消失：新错误会重置计时，避免旧提示长期占屏
 let errorTimer = null
 watch(error, value => {
@@ -55,7 +77,15 @@ let queueSortable = null
 let queueDragEndAt = 0
 
 const activeNav = ref('search')
-const listTab = ref('love')
+const LIST_TAB_KEY = 'any-music-list-tab'
+// 记住上次所在的列表标签，点「我的音乐」时回到上次位置
+const listTab = ref((() => {
+  try {
+    const saved = localStorage.getItem(LIST_TAB_KEY)
+    if (['temp', 'love', 'local', 'downloads'].includes(saved)) return saved
+  } catch (_) {}
+  return 'temp'
+})())
 const myListMain = ref(null)
 const FAVORITES_KEY = 'any-music-favorites'
 const SETTINGS_KEY = 'any-music-settings'
@@ -66,6 +96,9 @@ const settings = ref({
   coverBackground: true,
   volume: 1,
   muted: false,
+  // 本地音乐/下载管理入口默认隐藏，可在设置里开启
+  showLocal: false,
+  showDownloads: false,
 })
 
 function loadSettings() {
@@ -84,6 +117,12 @@ function loadSettings() {
   if (typeof settings.value.coverBackground !== 'boolean') {
     settings.value.coverBackground = true
   }
+  if (typeof settings.value.showLocal !== 'boolean') {
+    settings.value.showLocal = false
+  }
+  if (typeof settings.value.showDownloads !== 'boolean') {
+    settings.value.showDownloads = false
+  }
   // 音量限制在 0~1，兼容旧版本没有该字段的设置
   const volume = Number(settings.value.volume)
   settings.value.volume = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1
@@ -94,6 +133,16 @@ function loadSettings() {
 function updateSetting(key, value) {
   settings.value[key] = value
   saveJson(SETTINGS_KEY, settings.value)
+  // 关闭侧栏入口时如果正停留在该页面，回到最近播放，避免停留在看不到入口的页面
+  const hiddenTab =
+    (key === 'showLocal' && !value && 'local') ||
+    (key === 'showDownloads' && !value && 'downloads')
+  if (hiddenTab && listTab.value === hiddenTab) {
+    listTab.value = 'temp'
+    try {
+      localStorage.setItem(LIST_TAB_KEY, 'temp')
+    } catch (_) {}
+  }
 }
 // 本地存储写入失败通常是空间不足：限频提示，避免连续写入时反复弹错
 let storageWarnAt = 0
@@ -124,6 +173,16 @@ function toggleMute() {
   updateSetting('muted', true)
 }
 loadSettings()
+// 入口默认隐藏：上次停留在本地音乐/下载管理但开关已关时，回落到最近播放
+if (
+  (listTab.value === 'local' && !settings.value.showLocal) ||
+  (listTab.value === 'downloads' && !settings.value.showDownloads)
+) {
+  listTab.value = 'temp'
+  try {
+    localStorage.setItem(LIST_TAB_KEY, 'temp')
+  } catch (_) {}
+}
 
 const SEARCH_HISTORY_KEY = 'any-music-search-history'
 const TEMP_LIST_KEY = 'any-music-temp-list'
@@ -159,17 +218,19 @@ async function loadHotWords() {
 }
 
 function openSearch() {
-  // 只切页面，保留上次的搜索词与结果
+  // 进入搜索主页：清空关键词与结果，并取消进行中的搜索
   activeNav.value = 'search'
-  // 切回搜索页时直接聚焦输入框，符合搜索场景习惯
+  resetToHome()
   nextTick(() => searchInput.value?.focus())
-  void loadGuessCovers()
 }
 
 // 侧栏的四个列表入口：统一切到“我的列表”页并选中对应 tab
 function openList(tab) {
   listTab.value = tab
   activeNav.value = 'favorite'
+  try {
+    localStorage.setItem(LIST_TAB_KEY, tab)
+  } catch (_) {}
 }
 
 // 云同步（WebDAV，坚果云等）：只备份界面数据，不含下载记录、本地音乐路径和音源脚本
@@ -500,7 +561,6 @@ const {
   resolvedUrls,
   biliFallbackInfo,
   playSourceInfo,
-  lastTrack,
   resolvingTrack,
   play,
   togglePlay,
@@ -512,6 +572,7 @@ const {
   onEnded,
   onAudioError,
   resolveTrackUrl,
+  resetSourceHealth,
   enqueueTrack,
   playTrack,
   removeFromQueue,
@@ -527,7 +588,6 @@ const {
   lastTrackKey: LAST_TRACK_KEY,
   getActiveId: () => activeId.value,
   getDefaultList: () => tracks.value,
-  findKwFallback,
   onPlayed: track => addRecentTrack(track),
   isGuessQueue: list => isGuessQueueList(list),
   clearGuessQueue: () => clearGuessQueueState(),
@@ -551,6 +611,14 @@ const {
   extras,
   playTrack,
 })
+
+// 下载完成的任务：在系统文件管理器中定位文件
+function revealDownload(item) {
+  if (item.status !== 'done' || !item.path) return
+  invoke('reveal_path', { path: item.path }).catch(e => {
+    error.value = String(e)
+  })
+}
 
 // 收藏、最近播放、搜索历史独立成 composable
 const {
@@ -588,7 +656,6 @@ const {
   FALLBACK_COVERS,
   inGuessQueue,
   onGuessClick,
-  playGuessYouLike,
   prefetchGuessQueue,
   loadGuessCovers,
   onGuessCoverError,
@@ -617,9 +684,12 @@ const {
   searchPage,
   loadingMore,
   hasMore,
+  platformLabel,
   search,
   gotoPage,
+  resetToHome,
 } = useSearch({
+
   keyword,
   error,
   activeNav,
@@ -628,6 +698,73 @@ const {
   loadHotWords,
   loadGuessCovers,
 })
+
+// 搜索联想：只用本地已有的热门词、历史搜索和当前结果歌名，不额外发请求
+const suggestOpen = ref(false)
+const suggestActive = ref(-1)
+const SUGGEST_LIMIT = 8
+const searchSuggestions = computed(() => {
+  const query = normalizeMatchText(keyword.value)
+  if (!query) return []
+  // 歌名和歌手都进候选：本地优先，内置常见库兜底，支持拼音首字母/全拼联想
+  const pool = [
+    ...hotWords.value,
+    ...searchHistory.value,
+    ...tracks.value.flatMap(track => [track?.name, ...splitSingers(track?.singer || '')]),
+    ...COMMON_SUGGESTIONS,
+  ]
+  const seen = new Set()
+  const matches = []
+  for (const item of pool) {
+    const text = String(item || '').trim()
+    const key = normalizeMatchText(text)
+    if (!key || key === query || seen.has(key)) continue
+    const score = searchSuggestionScore(text, query)
+    if (!Number.isFinite(score)) continue
+    seen.add(key)
+    matches.push({ text, score })
+  }
+  // 稳定排序：同分时保留本地、热门、历史的原有先后
+  matches.sort((a, b) => a.score - b.score)
+  return matches.slice(0, SUGGEST_LIMIT).map(item => item.text)
+})
+function closeSuggest() {
+  suggestActive.value = -1
+  suggestOpen.value = false
+}
+function onSearchFocus() {
+  suggestActive.value = -1
+  suggestOpen.value = searchSuggestions.value.length > 0
+}
+function onSearchInput(event) {
+  suggestActive.value = -1
+  // 输入法正在组合拼音时不展开，避免和系统候选窗抢焦点；上屏后再展示
+  suggestOpen.value = !event?.isComposing && Boolean(keyword.value.trim())
+}
+function onSearchKeydown(event) {
+  // 输入法组合期间的方向键/回车归输入法处理，不能拦截
+  if (event.isComposing || event.keyCode === 229) return
+  const list = searchSuggestions.value
+  if (!suggestOpen.value || !list.length) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    suggestActive.value = (suggestActive.value + 1) % list.length
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    suggestActive.value = (suggestActive.value - 1 + list.length) % list.length
+  } else if (event.key === 'Escape') {
+    closeSuggest()
+  } else if (event.key === 'Enter' && suggestActive.value >= 0) {
+    event.preventDefault()
+    pickSuggestion(list[suggestActive.value])
+  }
+}
+function pickSuggestion(word) {
+  closeSuggest()
+  keyword.value = word
+  void search()
+  searchInput.value?.blur()
+}
 
 // 当前播放展示（封面、来源、歌词、进度、播放模式）独立成 composable
 const {
@@ -654,6 +791,16 @@ const {
   settings,
   updateSetting,
 })
+
+// 点击歌手名按歌手搜索：多歌手取第一位，空名或“未知歌手”不处理
+function searchSinger(track) {
+  // 多歌手用 & / 、 等连接时取第一位，避免整串搜不到
+  const singer = splitSingers(track?.singer)[0] || ''
+  if (!singer || singer === '未知歌手') return
+  queueOpen.value = false
+  keyword.value = singer
+  void search()
+}
 
 // macOS 菜单栏歌词：只显示当前这一行；暂停时 currentLyricLine 不变，标题会停在暂停的那一句
 let trayTitle = ''
@@ -777,7 +924,7 @@ watch(
   { immediate: true },
 )
 
-// 歌曲右键菜单：下一首播放 / 收藏 / 下载
+// 歌曲右键菜单：下一首播放 / 喜欢 / 下载
 const ctxMenu = ref(null)
 const ctxMenuEl = ref(null)
 // 队列项右键菜单（只提供“从队列移除”）
@@ -816,7 +963,6 @@ function ctxRemoveFromQueue() {
   queueCtx.value = null
   if (Number.isInteger(index)) removeFromQueue(index)
 }
-// 本地音乐没有下载意义；已下载/下载中只展示状态，不重复触发
 function ctxPlay() {
   const track = ctxMenu.value?.track
   closeCtxMenu()
@@ -948,17 +1094,18 @@ async function waitForSource(meta) {
     const initError = await invoke('get_source_error')
     if (initError) {
       sourceResult.value = '音源初始化失败：' + initError
-      return
+      return false
     }
     const inited = await invoke('get_source_info')
     if (inited) {
       sourceInfo.value = { ...meta, ...inited }
       // 初始化成功是正常状态，无需常驻提示
       sourceResult.value = ''
-      return
+      return true
     }
     await new Promise(resolve => setTimeout(resolve, 50))
   }
+  return false
 }
 
 onMounted(async () => {
@@ -1000,7 +1147,11 @@ async function activateApi(id) {
     const meta = await invoke('set_api', { id })
     activeId.value = id
     resolvedUrls.value = {}
-    await waitForSource(meta)
+    // 换了音源就重置熔断计数，避免新音源被旧状态误伤
+    resetSourceHealth()
+    const ready = await waitForSource(meta)
+    // 切换并初始化成功后自动测试一次解析，让用户立刻看到新音源是否可用
+    if (ready) await testSource()
   } catch (e) {
     sourceResult.value = '切换音源失败：' + String(e)
   }
@@ -1021,6 +1172,22 @@ async function importOnline() {
     const code = await invoke('fetch_source', { url })
     if (!code.trim()) throw new Error('下载内容为空')
     const name = url.split('/').pop()?.split('?')[0] || 'online-source'
+    const info = await invoke('inspect_source', { code })
+    const domains = Array.isArray(info?.connect) ? info.connect : []
+    const scope = domains.length ? domains.join('、') : '未声明 @connect（兼容模式：允许访问任意公网域名）'
+    const hash = String(info?.codeHash || '').slice(0, 12) || '未知'
+    const sameName = apiList.value.find(item => item.name === (info?.name || name))
+    const changed = sameName?.codeHash && sameName.codeHash !== info?.codeHash
+    const lines = [
+      `名称：${info?.name || name}`,
+      `版本：${info?.version || '未声明'}`,
+      `作者：${info?.author || '未声明'}`,
+      `访问域名：${scope}`,
+      `脚本哈希：${hash}${changed ? '（同名音源内容已变化）' : ''}`,
+      '',
+      '导入后该音源脚本将在隐藏沙箱中执行，并按上述范围发起网络请求。确认继续？',
+    ]
+    if (!(await ask(lines.join('\n'), { title: '确认导入音源', kind: 'info' }))) return
     const result = await invoke('import_api', { code, name })
     apiList.value = result.apiList
     onlineUrl.value = ''
@@ -1070,20 +1237,53 @@ const sourceStatusLabel = computed(() => {
   return sourceInfo.value ? '已启用' : '初始化中'
 })
 
+// 音源测试请求序号：快速切换音源时只显示最后一次测试结果
+let sourceTestSeq = 0
 async function testSource() {
-  if (!current.value) {
+  const seq = ++sourceTestSeq
+  const track = current.value || displayTrack.value
+  if (!track) {
+    testingSource.value = false
     sourceResult.value = '请先搜索并播放一首歌'
     return
   }
-  testingSource.value = true
-  sourceResult.value = ''
-  try {
-    const resolved = await resolveTrackUrl(current.value, true)
-    sourceResult.value = `解析成功（${resolved.via}）：${resolved.quality} ${resolved.url}`
-  } catch (e) {
-    sourceResult.value = '解析失败：' + String(e)
-  } finally {
+  // 本地/B 站歌曲不经过第三方音源，测了也不能说明音源是否可用
+  if (!['kw', 'wy'].includes(track.source)) {
     testingSource.value = false
+    sourceResult.value = '当前歌曲不是酷我/网易云来源，播放一首普通歌曲后再测试'
+    return
+  }
+  if (!sourceInfo.value) {
+    testingSource.value = false
+    sourceResult.value = '请先选择并启用音源'
+    return
+  }
+  testingSource.value = true
+  sourceResult.value = '正在测试音源解析…'
+  let timer
+  try {
+    const quality = pickQuality(track)
+    // 直接走音源脚本，避免酷我直连成功掩盖音源本身的问题
+    const result = await Promise.race([
+      invoke('source_request', {
+        action: 'musicUrl',
+        info: { type: quality, musicInfo: track },
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('音源测试超时')), 8000)
+      }),
+    ])
+    if (seq !== sourceTestSeq) return
+    if (result?.error) throw new Error(String(result.error))
+    const parsed = normalizeMusicUrl(result?.data ?? result)
+    if (!parsed.url) throw new Error('音源未返回播放地址')
+    sourceResult.value = `音源解析成功：${parsed.quality || quality} ${parsed.url}`
+  } catch (e) {
+    if (seq !== sourceTestSeq) return
+    sourceResult.value = '音源解析失败：' + String(e)
+  } finally {
+    clearTimeout(timer)
+    if (seq === sourceTestSeq) testingSource.value = false
   }
 }
 </script>
@@ -1093,16 +1293,14 @@ async function testSource() {
     <!-- 侧栏 / 播放条图标（自绘 SVG sprite） -->
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
       <defs>
-        <g id="icon-search" fill="currentColor">
-          <path d="M308.92,54.32a180,180,0,1,0-3.16,254.6A179.48,179.48,0,0,0,308.92,54.32Zm-31.09,226A140,140,0,1,1,180,40h0a140,140,0,0,1,97.79,240.29Z" />
-          <path d="M418.23,385.7,352,317.7a23,23,0,1,0-32.93,32.12l66.66,68.44A22.9,22.9,0,0,0,404.89,425a22.65,22.65,0,0,0,11.37-4.64,22.92,22.92,0,0,0,8.94-18.47A23.81,23.81,0,0,0,418.23,385.7Z" />
+        <g id="icon-note" fill="currentColor">
+          <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
         </g>
-        <g id="icon-love" fill="currentColor">
-          <path d="M222.37,391.18a18.8,18.8,0,0,1-10.21-3l-.14-.09c-14.14-7.82-123.14-69.63-181.13-148A159.49,159.49,0,0,1,1.45,124.43c5.48-40,25.61-75,56.68-98.58C93.49-1,135.15-7.09,178.6,8.33a185.39,185.39,0,0,1,43.83,22.9,185.39,185.39,0,0,1,43.83-22.9C309.73-7.08,351.39-1,386.74,25.85c31.07,23.62,51.2,58.63,56.68,98.58A159.48,159.48,0,0,1,414,240.11C355.66,318.88,245.75,381,232.62,388.2a19.23,19.23,0,0,1-10.25,3ZM132.78,40.37c-16.59,0-34.38,4.76-51.8,18C58.42,75.52,43.79,101,39.8,130.12a117.78,117.78,0,0,0,21.78,85.42c47.15,63.67,133,116.43,160.86,132.57C250.33,332,336.15,279.21,383.3,215.54a117.77,117.77,0,0,0,21.78-85.42c-4-29.11-18.62-54.59-41.19-71.75C303.1,12.17,237.78,69.17,235,71.62a18.81,18.81,0,0,1-25.19,0C207.88,69.88,174.07,40.37,132.78,40.37Z" />
+        <g id="icon-home" fill="currentColor">
+          <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z" />
         </g>
-        <g id="icon-setting" fill="currentColor">
-          <path d="M248.61,314.89a94.65,94.65,0,1,1,94.65-94.65A94.76,94.76,0,0,1,248.61,314.89Zm0-149.53a54.88,54.88,0,1,0,54.88,54.88A54.94,54.94,0,0,0,248.61,165.36Z" />
-          <path d="M492.33,201.89l-106-183.54A36.8,36.8,0,0,0,354.58,0H142.65a36.81,36.81,0,0,0-31.79,18.35L4.9,201.89a36.81,36.81,0,0,0,0,36.7l106,183.54a36.81,36.81,0,0,0,31.78,18.35H354.58a36.8,36.8,0,0,0,31.78-18.35l106-183.54A36.81,36.81,0,0,0,492.33,201.89ZM146.73,396.7,44.85,220.24,146.73,43.77H350.5L452.38,220.24,350.5,396.7Z" />
+        <g id="icon-heart" fill="currentColor">
+          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
         </g>
         <g id="icon-clock" fill="currentColor">
           <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.2.8-1.3-4.5-2.7V7z" />
@@ -1112,6 +1310,10 @@ async function testSource() {
         </g>
         <g id="icon-download" fill="currentColor">
           <path d="M11 3h2v9.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4L11 12.2V3zM5 19h14v2H5z" />
+        </g>
+        <g id="icon-setting" fill="currentColor">
+          <path d="M248.61,314.89a94.65,94.65,0,1,1,94.65-94.65A94.76,94.76,0,0,1,248.61,314.89Zm0-149.53a54.88,54.88,0,1,0,54.88,54.88A54.94,54.94,0,0,0,248.61,165.36Z" />
+          <path d="M492.33,201.89l-106-183.54A36.8,36.8,0,0,0,354.58,0H142.65a36.81,36.81,0,0,0-31.79,18.35L4.9,201.89a36.81,36.81,0,0,0,0,36.7l106,183.54a36.81,36.81,0,0,0,31.78,18.35H354.58a36.8,36.8,0,0,0,31.78-18.35l106-183.54A36.81,36.81,0,0,0,492.33,201.89ZM146.73,396.7,44.85,220.24,146.73,43.77H350.5L452.38,220.24,350.5,396.7Z" />
         </g>
         <g id="icon-volume" fill="currentColor">
           <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
@@ -1170,48 +1372,30 @@ async function testSource() {
     </svg>
 
     <aside class="aside" @click="lyricFull = false">
+      <button type="button" class="brand" @click="openSearch">
+        <svg class="icon brand-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-note" /></svg>
+        <span class="brand-text">Any Music</span>
+      </button>
       <nav class="nav" role="toolbar" aria-label="主导航">
-        <button type="button" class="nav-item" :class="{ active: activeNav === 'search' }" title="搜索" @click="openSearch">
-          <svg class="icon nav-icon" viewBox="0 0 425.2 425.2" aria-hidden="true"><use href="#icon-search" /></svg>
+        <button type="button" class="nav-item" :class="{ active: activeNav === 'search' }" @click="openSearch">
+          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home" /></svg>
+          发现音乐
         </button>
-        <button
-          type="button"
-          class="nav-item"
-          :class="{ active: activeNav === 'favorite' && listTab === 'temp' }"
-          title="最近播放"
-          @click="openList('temp')"
-        >
-          <svg class="icon nav-icon" viewBox="1.5 1.5 21 21" aria-hidden="true"><use href="#icon-clock" /></svg>
+        <button type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'love' }" @click="openList('love')">
+          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-heart" /></svg>
+          我喜欢的音乐
         </button>
-        <button
-          type="button"
-          class="nav-item"
-          :class="{ active: activeNav === 'favorite' && listTab === 'love' }"
-          title="我的收藏"
-          @click="openList('love')"
-        >
-          <svg class="icon nav-icon" viewBox="0 0 444.87 391.18" aria-hidden="true"><use href="#icon-love" /></svg>
+        <button type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'temp' }" @click="openList('temp')">
+          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock" /></svg>
+          最近播放
         </button>
-        <button
-          type="button"
-          class="nav-item"
-          :class="{ active: activeNav === 'favorite' && listTab === 'local' }"
-          title="本地音乐"
-          @click="openList('local')"
-        >
-          <svg class="icon nav-icon" viewBox="1.5 1.5 21 21" aria-hidden="true"><use href="#icon-folder" /></svg>
+        <button v-if="settings.showLocal" type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'local' }" @click="openList('local')">
+          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-folder" /></svg>
+          本地音乐
         </button>
-        <button
-          type="button"
-          class="nav-item"
-          :class="{ active: activeNav === 'favorite' && listTab === 'downloads' }"
-          title="下载列表"
-          @click="openList('downloads')"
-        >
-          <svg class="icon nav-icon" viewBox="4.5 2.5 15 19" aria-hidden="true"><use href="#icon-download" /></svg>
-        </button>
-        <button type="button" class="nav-item" :class="{ active: activeNav === 'setting' }" title="设置" @click="activeNav = 'setting'">
-          <svg class="icon nav-icon" viewBox="0 0 493.23 436.47" aria-hidden="true"><use href="#icon-setting" /></svg>
+        <button v-if="settings.showDownloads" type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'downloads' }" @click="openList('downloads')">
+          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download" /></svg>
+          下载管理
         </button>
       </nav>
     </aside>
@@ -1219,26 +1403,60 @@ async function testSource() {
     <div class="workspace">
       <header class="toolbar" data-tauri-drag-region>
         <form class="search" @submit.prevent="search">
-          <input ref="searchInput" v-model="keyword" type="search" placeholder="搜索歌曲、歌手，例如：周杰伦" aria-label="搜索歌曲" />
+          <div class="search-box">
+            <input
+              ref="searchInput"
+              v-model="keyword"
+              type="search"
+              placeholder="搜索歌曲、歌手，例如：周杰伦"
+              aria-label="搜索歌曲"
+              @focus="onSearchFocus"
+              @input="onSearchInput"
+              @blur="closeSuggest"
+              @keydown="onSearchKeydown"
+            />
+            <ul v-if="suggestOpen && searchSuggestions.length" class="search-suggest">
+              <li
+                v-for="(word, index) in searchSuggestions"
+                :key="word"
+                :class="{ active: index === suggestActive }"
+                @mousedown.prevent="pickSuggestion(word)"
+                @mouseenter="suggestActive = index"
+              >{{ word }}</li>
+            </ul>
+          </div>
           <button type="submit" :disabled="loading || !keyword.trim()">{{ loading ? '搜索中…' : '搜索' }}</button>
         </form>
+        <button
+          type="button"
+          class="toolbar-icon"
+          title="设置"
+          aria-label="设置"
+          @click="activeNav = 'setting'"
+        >
+          <svg class="icon" viewBox="0 0 493.23 436.47" aria-hidden="true"><use href="#icon-setting" /></svg>
+        </button>
       </header>
 
       <main class="content" :class="{ 'content-fixed': activeNav === 'favorite' || (activeNav === 'search' && !searched) }">
         <template v-if="activeNav === 'search'">
           <div v-if="!searched" class="blank-view">
-            <button class="guess-card" :class="{ 'is-playing': inGuessQueue && isPlaying }" type="button" :disabled="guessing" @click="onGuessClick">
+            <div class="guess-title">{{ guessing ? '正在挑选…' : '猜你喜欢' }}</div>
+            <button class="guess-card" :class="{ 'is-active': inGuessQueue }" type="button" :disabled="guessing" @click="onGuessClick">
               <span class="guess-covers" aria-hidden="true">
                 <span v-for="(fallback, index) in FALLBACK_COVERS" :key="index" class="guess-tile">
                   <img class="guess-fallback" :src="fallback" alt="" />
                   <img v-if="guessCovers[index]" :key="guessCovers[index]" :src="guessCovers[index]" alt="" @error="onGuessCoverError" />
                 </span>
               </span>
-              <span class="guess-mask">
-                <span class="guess-label">{{ guessing ? '正在挑选…' : '猜你喜欢' }}</span>
+              <span v-if="inGuessQueue" class="guess-playing" aria-label="正在播放">
+                <span class="guess-playing-pill">
+                  <span class="guess-bars"><i></i><i></i><i></i></span>
+                  <span>正在播放</span>
+                </span>
               </span>
-              <span class="guess-play">
-                <svg class="icon" viewBox="0 0 1024 1024" aria-hidden="true"><use :href="inGuessQueue && isPlaying ? '#icon-pause' : '#icon-play'" /></svg>
+              <span v-else class="guess-play">
+                <svg class="icon" viewBox="0 0 1024 1024" aria-hidden="true"><use href="#icon-play" /></svg>
               </span>
             </button>
             <div v-if="hotWords.length || searchHistory.length" class="blank-scroll">
@@ -1273,40 +1491,23 @@ async function testSource() {
           <div v-else-if="!tracks.length && !loading && !error" class="empty">
             <div class="empty-icon">♪</div>
             <h2>没有找到相关歌曲</h2>
-            <p>搜索走所选平台；播放时自动用已启用音源解析，失败则回退平台直连。</p>
           </div>
           <div v-else class="song-list">
             <div class="temp-toolbar">
-              <span>共 {{ tracks.length }} 首</span>
+              <span>共 {{ tracks.length }} 首<span v-if="platformLabel" class="search-source">· 来源 {{ platformLabel }}</span></span>
               <div class="temp-actions">
                 <button type="button" class="lx-btn" @click="play(0, tracks)">播放全部</button>
               </div>
             </div>
-            <div class="result-head">
-              <span class="col-index">#</span>
-              <span class="col-name">歌曲名</span>
-              <span class="col-singer">歌手</span>
-              <span class="col-album">专辑</span>
-              <span class="col-time">时长</span>
-            </div>
-            <ul class="results">
-              <li
-                v-for="(track, index) in tracks"
-                :key="track.id"
-                class="track song-row"
-                :class="{ active: current?.id === track.id }"
-                @dblclick="playTrack(track)"
-                @contextmenu.prevent.stop="openCtxMenu($event, track)"
-              >
-                <span class="col-index">{{ index + 1 }}</span>
-                <span class="col-name">
-                  <span class="name-text">{{ track.name }}</span>
-                </span>
-                <span class="col-singer">{{ track.singer }}</span>
-                <span class="col-album">{{ track.albumName || '-' }}</span>
-                <span class="col-time">{{ track.interval || '--:--' }}</span>
-              </li>
-            </ul>
+            <SongList
+              :tracks="tracks"
+              :current="current"
+              show-source-tag
+              singer-link
+              @play="playTrack"
+              @menu="openCtxMenu"
+              @singer="searchSinger"
+            />
             <div class="search-pager">
               <div class="pager-actions">
                 <button type="button" class="lx-btn" :disabled="searchPage === 0 || loadingMore" @click="gotoPage(searchPage - 1)">上一页</button>
@@ -1334,31 +1535,14 @@ async function testSource() {
                   <p>播放过的歌曲会记录在这里。</p>
                 </div>
                 <div v-else class="song-list">
-                  <div class="result-head">
-                    <span class="col-index">#</span>
-                    <span class="col-name">歌曲名</span>
-                    <span class="col-singer">歌手</span>
-                    <span class="col-album">专辑</span>
-                    <span class="col-time">时长</span>
-                  </div>
-                  <ul class="results">
-                    <li
-                      v-for="(track, index) in tempList"
-                      :key="track.id"
-                      class="track song-row"
-                      :class="{ active: current?.id === track.id }"
-                      @dblclick="playTrack(track)"
-                      @contextmenu.prevent.stop="openCtxMenu($event, track)"
-                    >
-                      <span class="col-index">{{ index + 1 }}</span>
-                      <span class="col-name">
-                        <span class="name-text">{{ track.name }}</span>
-                      </span>
-                      <span class="col-singer">{{ track.singer }}</span>
-                      <span class="col-album">{{ track.albumName || '-' }}</span>
-                      <span class="col-time">{{ track.interval || '--:--' }}</span>
-                    </li>
-                  </ul>
+                  <SongList
+                    :tracks="tempList"
+                    :current="current"
+                    singer-link
+                    @play="playTrack"
+                    @menu="openCtxMenu"
+                    @singer="searchSinger"
+                  />
                 </div>
               </template>
 
@@ -1371,35 +1555,18 @@ async function testSource() {
                 </div>
                 <div v-if="!favorites.length" class="empty">
                   <div class="empty-icon">♡</div>
-                  <h2>还没有收藏的歌曲</h2>
-                  <p>在歌曲上右键选择「收藏」，歌曲会保存在本机。</p>
+                  <h2>还没有喜欢的歌曲</h2>
+                  <p>在歌曲上右键选择「喜欢」，歌曲会保存在本机。</p>
                 </div>
                 <div v-else class="song-list">
-                  <div class="result-head">
-                    <span class="col-index">#</span>
-                    <span class="col-name">歌曲名</span>
-                    <span class="col-singer">歌手</span>
-                    <span class="col-album">专辑</span>
-                    <span class="col-time">时长</span>
-                  </div>
-                  <ul class="results">
-                    <li
-                      v-for="(track, index) in favorites"
-                      :key="track.id"
-                      class="track song-row"
-                      :class="{ active: current?.id === track.id }"
-                      @dblclick="playTrack(track)"
-                      @contextmenu.prevent.stop="openCtxMenu($event, track)"
-                    >
-                      <span class="col-index">{{ index + 1 }}</span>
-                      <span class="col-name">
-                        <span class="name-text">{{ track.name }}</span>
-                      </span>
-                      <span class="col-singer">{{ track.singer }}</span>
-                      <span class="col-album">{{ track.albumName || '-' }}</span>
-                      <span class="col-time">{{ track.interval || '--:--' }}</span>
-                    </li>
-                  </ul>
+                  <SongList
+                    :tracks="favorites"
+                    :current="current"
+                    singer-link
+                    @play="playTrack"
+                    @menu="openCtxMenu"
+                    @singer="searchSinger"
+                  />
                 </div>
               </template>
 
@@ -1418,31 +1585,12 @@ async function testSource() {
                   <p>点上方「导入本地音乐」，选择一个或多个音频文件。</p>
                 </div>
                 <div v-else class="song-list">
-                  <div class="result-head">
-                    <span class="col-index">#</span>
-                    <span class="col-name">歌曲名</span>
-                    <span class="col-singer">歌手</span>
-                    <span class="col-album">专辑</span>
-                    <span class="col-time">时长</span>
-                  </div>
-                  <ul class="results">
-                    <li
-                      v-for="(track, index) in localTracks"
-                      :key="track.id"
-                      class="track song-row"
-                      :class="{ active: current?.id === track.id }"
-                      @dblclick="playTrack(track)"
-                      @contextmenu.prevent.stop="openCtxMenu($event, track)"
-                    >
-                      <span class="col-index">{{ index + 1 }}</span>
-                      <span class="col-name">
-                        <span class="name-text">{{ track.name }}</span>
-                      </span>
-                      <span class="col-singer">{{ track.singer || '-' }}</span>
-                      <span class="col-album">{{ track.albumName || '-' }}</span>
-                      <span class="col-time">{{ track.interval || '--:--' }}</span>
-                    </li>
-                  </ul>
+                  <SongList
+                    :tracks="localTracks"
+                    :current="current"
+                    @play="playTrack"
+                    @menu="openCtxMenu"
+                  />
                 </div>
               </template>
               <template v-else-if="listTab === 'downloads'">
@@ -1461,7 +1609,6 @@ async function testSource() {
                     :key="item.id"
                     class="download-item"
                     :class="{ playable: item.status === 'done' && item.path }"
-                    :title="item.status === 'done' && item.path ? `双击播放：${item.path}` : ''"
                     @dblclick="playDownload(item)"
                   >
                     <div class="download-info">
@@ -1472,7 +1619,7 @@ async function testSource() {
                       <div class="download-bar">
                         <span :class="{ done: item.status === 'done', error: item.status === 'error' }" :style="{ width: `${item.status === 'done' ? 100 : item.progress || 0}%` }" />
                       </div>
-                      <span class="download-text" :class="{ error: item.status === 'error' }" :title="item.path || item.message">{{ downloadStatusText(item) }}</span>
+                      <span class="download-text" :class="{ error: item.status === 'error' }" :title="item.status === 'error' ? item.message : ''">{{ downloadStatusText(item) }}</span>
                     </div>
                     <button
                       v-if="item.status === 'error' && item.source"
@@ -1488,6 +1635,16 @@ async function testSource() {
                       @click.stop="cancelDownload(item.id)"
                       @dblclick.stop
                     >取消</button>
+                    <button
+                      v-if="item.status === 'done' && item.path"
+                      class="download-reveal"
+                      type="button"
+                      title="打开文件位置"
+                      @click.stop="revealDownload(item)"
+                      @dblclick.stop
+                    >
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-folder" /></svg>
+                    </button>
                     <button class="download-remove" type="button" title="删除任务" @click.stop="removeDownload(item.id)" @dblclick.stop>
                       <svg class="icon" viewBox="0 0 212.982 212.982" aria-hidden="true"><use href="#icon-delete" /></svg>
                     </button>
@@ -1498,101 +1655,33 @@ async function testSource() {
           </div>
         </template>
 
-        <div v-else class="setting">
-          <dl>
-            <dt>音源</dt>
-            <dd>
-              <div v-for="api in apiList" :key="api.id" class="api-row" :class="{ active: api.id === activeId }">
-                <label class="lx-check">
-                  <input
-                    type="radio"
-                    name="apiSource"
-                    :value="api.id"
-                    :checked="api.id === activeId"
-                    @change="activateApi(api.id)"
-                  />
-                  <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
-                  <span class="lx-check-label">
-                    {{ api.name }}
-                    <span v-if="api.version" class="lx-check-desc">{{ /^\d/.test(api.version) ? `v${api.version}` : api.version }}</span>
-                    <span v-if="api.id === activeId && sourceStatusLabel" class="lx-check-status">[{{ sourceStatusLabel }}]</span>
-                  </span>
-                </label>
-                <button
-                  class="api-remove"
-                  :class="{ confirming: pendingRemoveId === api.id }"
-                  type="button"
-                  :title="pendingRemoveId === api.id ? '再次点击确认删除' : '删除'"
-                  @click.stop="requestRemoveApi(api.id)"
-                >
-                  <span v-if="pendingRemoveId === api.id">确认删除</span>
-                  <svg v-else class="icon" viewBox="0 0 212.982 212.982" aria-hidden="true"><use href="#icon-delete" /></svg>
-                </button>
-              </div>
-              <div class="import-row">
-                <input v-model="onlineUrl" class="lx-input" type="url" placeholder="音源脚本地址（http/https）" :disabled="importingOnline" @keyup.enter="importOnline" />
-                <button class="lx-btn" type="button" :disabled="importingOnline || !onlineUrl.trim()" @click="importOnline">{{ importingOnline ? '导入中…' : '在线导入' }}</button>
-              </div>
-              <div class="source-tools">
-                <button class="lx-btn" v-if="sourceInfo" type="button" :disabled="testingSource || !current" @click="testSource">{{ testingSource ? '解析中…' : '测试当前歌曲' }}</button>
-              </div>
-              <p class="hint">音频解析依赖第三方音源脚本，兼容洛雪音乐（LX Music）脚本格式；来源由第三方提供，使用前请确认可信。</p>
-              <p v-if="sourceResult" class="source-result">{{ sourceResult }}</p>
-            </dd>
-
-            <dt>播放</dt>
-            <dd>
-              <label class="lx-check">
-                <input
-                  type="checkbox"
-                  :checked="settings.trayLyric"
-                  @change="updateSetting('trayLyric', $event.target.checked)"
-                />
-                <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
-                <span class="lx-check-label">菜单栏歌词<span class="lx-check-desc">macOS 菜单栏显示当前歌词</span></span>
-              </label>
-              <label class="lx-check">
-                <input
-                  type="checkbox"
-                  :checked="settings.coverBackground"
-                  @change="updateSetting('coverBackground', $event.target.checked)"
-                />
-                <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
-                <span class="lx-check-label">封面动态背景<span class="lx-check-desc">跟随封面颜色渐变背景</span></span>
-              </label>
-            </dd>
-
-            <dt>数据同步</dt>
-            <dd>
-              <template v-if="syncConfigReady()">
-                <div class="sync-head">
-                  <span class="sync-label">云端</span>
-                  <span class="sync-url">{{ syncUrl() }}</span>
-                </div>
-                <div class="source-tools">
-                  <button class="lx-btn" type="button" :disabled="syncing" @click="backupToCloud">备份到云端</button>
-                  <button class="lx-btn" type="button" :disabled="syncing" @click="restoreFromCloud">从云端恢复</button>
-                  <button class="lx-btn" type="button" @click="openSyncModal">设置</button>
-                </div>
-              </template>
-              <template v-else>
-                <p class="hint">用坚果云在多台设备间手动同步，软件不会在后台自动同步。</p>
-                <div class="source-tools">
-                  <button class="lx-btn" type="button" @click="openSyncModal">配置</button>
-                </div>
-              </template>
-              <p v-if="syncStatus" class="source-result">{{ syncStatus }}</p>
-            </dd>
-
-            <dt>关于</dt>
-            <dd>
-              <div class="setting-row"><span class="setting-label">名称</span><span class="setting-value">Any Music</span></div>
-              <div class="setting-row"><span class="setting-label">版本</span><span class="setting-value">{{ appVersion }}</span></div>
-              <div class="setting-row"><span class="setting-label">说明</span><span class="setting-value">简洁稳定的桌面音乐播放器，兼容洛雪音乐（LX Music）第三方音源脚本</span></div>
-              <div class="setting-row"><span class="setting-label">作者</span><span class="setting-value">诗和远方</span></div>
-            </dd>
-          </dl>
-        </div>
+        <SettingPage
+          v-else
+          :app-version="appVersion"
+          :api-list="apiList"
+          :active-id="activeId"
+          :pending-remove-id="pendingRemoveId"
+          :source-status-label="sourceStatusLabel"
+          :source-info="sourceInfo"
+          :source-result="sourceResult"
+          :testing-source="testingSource"
+          v-model:online-url="onlineUrl"
+          :importing-online="importingOnline"
+          :settings="settings"
+          :current="displayTrack"
+          :sync-status="syncStatus"
+          :syncing="syncing"
+          :activate-api="activateApi"
+          :request-remove-api="requestRemoveApi"
+          :import-online="importOnline"
+          :test-source="testSource"
+          :update-setting="updateSetting"
+          :sync-config-ready="syncConfigReady"
+          :sync-url="syncUrl"
+          :backup-to-cloud="backupToCloud"
+          :restore-from-cloud="restoreFromCloud"
+          :open-sync-modal="openSyncModal"
+        />
       </main>
     </div>
 
@@ -1651,7 +1740,7 @@ async function testSource() {
             type="button"
             class="bar-btn fav"
             :class="{ active: isFavorite(displayTrack) }"
-            :aria-label="isFavorite(displayTrack) ? '取消收藏' : '收藏'"
+            :aria-label="isFavorite(displayTrack) ? '取消喜欢' : '喜欢'"
             @click="toggleFavorite(displayTrack)"
           >
             <svg class="icon" viewBox="1.5 2.5 21 19" aria-hidden="true"><use :href="isFavorite(displayTrack) ? '#icon-heart-solid' : '#icon-heart-outline'" /></svg>
@@ -1751,15 +1840,17 @@ async function testSource() {
         <button type="button" class="lyric-stage-close" @click="lyricFull = false">收起</button>
       </div>
       <div class="lyric-stage-main">
-        <img
-          v-if="currentCover"
-          class="lyric-stage-cover"
-          :src="currentCover"
-          alt=""
-          referrerpolicy="no-referrer"
-          @error="onCoverError(displayTrack?.id, currentCover)"
-        />
-        <div v-else class="lyric-stage-cover placeholder">♪</div>
+        <div class="disc" :class="{ spinning: isPlaying }">
+          <img
+            v-if="currentCover"
+            class="disc-cover"
+            :src="currentCover"
+            alt=""
+            referrerpolicy="no-referrer"
+            @error="onCoverError(displayTrack?.id, currentCover)"
+          />
+          <div v-else class="disc-cover placeholder">♪</div>
+        </div>
         <div class="lyric-stage-title">{{ displayTrack?.name }}</div>
         <div v-if="displayTrack?.singer" class="lyric-stage-artist">{{ displayTrack?.singer }}</div>
       </div>
@@ -1798,7 +1889,7 @@ async function testSource() {
           <input v-model="syncDraft.password" class="lx-input" type="password" placeholder="应用密码" autocomplete="current-password" />
         </div>
         <p class="hint">应用密码在坚果云「账户信息 → 安全选项 → 第三方应用管理」生成。</p>
-        <p class="hint">备份收藏、设置、历史搜索、最近播放和上次播放；不含下载记录、本地音乐和音源脚本。</p>
+        <p class="hint">备份喜欢的音乐、设置、历史搜索、最近播放和上次播放；不含下载记录、本地音乐和音源脚本。</p>
         <p v-if="syncStatus" class="source-result">{{ syncStatus }}</p>
         <div class="online-footer">
           <button class="lx-btn" type="button" :disabled="syncing" @click="testSync">测试连接</button>
@@ -1819,7 +1910,7 @@ async function testSource() {
         :disabled="ctxMenu.track.id === current?.id && ctxMenu.track.source === current?.source"
         @click="ctxPlayNext"
       >下一首播放</button>
-      <button type="button" @click="ctxToggleFavorite">{{ isFavorite(ctxMenu.track) ? '取消收藏' : '收藏' }}</button>
+      <button type="button" @click="ctxToggleFavorite">{{ isFavorite(ctxMenu.track) ? '取消喜欢' : '喜欢' }}</button>
       <button
         v-if="downloadStateOf(ctxMenu.track) !== 'hidden'"
         type="button"

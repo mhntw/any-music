@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { downloadFileName, saveJson } from './utils'
+import { downloadFileName, saveJson } from './utils.js'
 
 const DOWNLOADS_KEY = 'any-music-downloads'
 // 下载记录只保留最近 300 条，避免长期使用占满 localStorage
@@ -11,7 +11,7 @@ const MAX_CONCURRENT_DOWNLOADS = 3
 // 下载队列：并发控制、进度、记录持久化。
 // 播放地址解析与附加信息由 usePlayer 注入，记录变化会写回 localStorage。
 export function useDownloads(options = {}) {
-  const { resolveTrackUrl, fetchExtras, extras, playTrack } = options
+  const { resolveTrackUrl, fetchExtras, extras, playTrack, request = invoke } = options
 
   const downloads = ref([])
   const pendingDownloads = []
@@ -76,16 +76,23 @@ export function useDownloads(options = {}) {
     entry.message = ''
     saveDownloads()
     let token = ''
+    // 任务被删除、被取消，或已被新的重试任务接手时，旧任务不能再写状态
+    const stale = () =>
+      !isAlive(entry) ||
+      entry.status !== 'downloading' ||
+      (token && downloadTokens.get(track.id) !== token)
     try {
       const { url } = await resolveTrackUrl(track)
       // 解析期间可能已被取消或删除，不再发起真正的下载
-      if (!isAlive(entry) || entry.status !== 'downloading') return
+      if (stale()) return
       await fetchExtras(track)
+      // 获取封面歌词期间同样可能被取消
+      if (stale()) return
       const extra = extras.value[track.id] || {}
       const fileName = downloadFileName(track, url)
       token = `${track.id}#${(tokenSeq += 1)}`
       downloadTokens.set(track.id, token)
-      const path = await invoke('download_music', {
+      const path = await request('download_music', {
         taskId: token,
         url,
         fileName,
@@ -96,13 +103,13 @@ export function useDownloads(options = {}) {
         artist: track.singer || null,
         album: track.albumName || null,
       })
-      // 下载过程中任务可能已被删除，不再写回状态
-      if (!isAlive(entry)) return
+      // 下载过程中任务可能已被删除或取消，不再写回状态
+      if (stale()) return
       entry.path = path
       entry.status = 'done'
       entry.progress = 100
     } catch (e) {
-      if (!isAlive(entry)) return
+      if (stale()) return
       entry.status = 'error'
       entry.message = String(e)
     } finally {
@@ -176,7 +183,7 @@ export function useDownloads(options = {}) {
     const index = pendingDownloads.findIndex(job => job.entry.id === id)
     if (index >= 0) pendingDownloads.splice(index, 1)
     const token = downloadTokens.get(id)
-    if (token) void invoke('cancel_download', { taskId: token }).catch(() => {})
+    if (token) void request('cancel_download', { taskId: token }).catch(() => {})
     downloadTokens.delete(id)
   }
 

@@ -1,3 +1,12 @@
+/* 品牌字标专用字体：Space Grotesk 600，已子集化为 ASCII，仅约 6KB（SIL OFL 1.1） */
+@font-face {
+  font-family: "Space Grotesk Brand";
+  src: url("./assets/fonts/space-grotesk-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--font);
@@ -57,7 +66,7 @@ button, input { font: inherit; }
 .icon { display: block; fill: currentColor; pointer-events: none; }
 
 .app {
-  display: flex; min-height: 100vh;
+  display: flex; height: 100vh; overflow: hidden;
   background-color: var(--bg-color, #1a1c22);
   /* 轻微暗角即可，避免四周压成黑色后和封面色脱节 */
   background-image: radial-gradient(circle at center, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, .45) 100%);
@@ -67,44 +76,78 @@ button, input { font: inherit; }
   .app, .aside, .toolbar, .player, .queue-panel { transition: none; }
 }
 
-/* ── 左侧窄导航 ─────────────────────────────────────── */
+/* ── 左侧导航 ─────────────────────────────────────── */
 .aside {
   position: fixed; left: 0; top: 0; bottom: 70px; z-index: 5;
-  width: 56px;
-  display: flex; flex-direction: column; align-items: center;
-  padding: 22px 0 12px;
+  width: 168px;
+  display: flex; flex-direction: column;
+  padding: 22px 10px 12px;
   background: transparent;
   border-right: 1px solid var(--separator);
 }
-
-.nav { display: flex; flex-direction: column; gap: 14px; width: 100%; align-items: center; flex: 1; }
+.brand {
+  appearance: none; border: 0; background: transparent;
+  display: flex; align-items: center; gap: 8px;
+  color: var(--font); font-size: var(--fs-16); font-family: inherit; line-height: 22px;
+  padding: 0 12px 14px; cursor: pointer;
+}
+.brand:hover { color: var(--primary-text); }
+/* 品牌字标：渐变文字，保持原有 line-height，不影响侧栏与内容区的对齐 */
+.brand-text {
+  font-family: "Space Grotesk Brand", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-weight: 600;
+  letter-spacing: .01em;
+  background: linear-gradient(135deg, #d3c8ff 0%, #9a8bff 40%, #7d6bff 72%, #6d8bff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+.brand:hover .brand-text { filter: brightness(1.15); }
+.brand-icon { width: 22px; height: 22px; flex: none; color: var(--primary-text); }
+.nav { display: flex; flex-direction: column; gap: 2px; width: 100%; flex: 1; margin-top: 8px; }
 .nav-item {
-  width: 40px; height: 40px;
-  display: flex; align-items: center; justify-content: center;
-  border: none; border-radius: 4px; background: transparent;
-  color: var(--font-label); cursor: pointer;
+  width: 100%; height: 36px;
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px;
+  padding: 0 12px; line-height: 20px;
+  border: none; border-radius: 8px; background: transparent;
+  color: var(--font-label); font-size: var(--fs-14); font-family: inherit;
+  cursor: pointer;
   transition: background-color .2s, color .2s;
 }
 .nav-item:hover { background: var(--bg-hover); color: var(--font); }
 .nav-item.active { color: var(--primary-text); background: var(--primary-alpha); }
-.nav-icon { width: 24px; height: 24px; }
+.nav-icon { width: 20px; height: 20px; flex: none; }
 
-.workspace { flex: 1; min-width: 0; margin-left: 56px; display: flex; flex-direction: column; }
+.workspace { flex: 1; min-width: 0; min-height: 0; margin-left: 168px; display: flex; flex-direction: column; }
 
-/* macOS 透明标题栏：红绿灯叠在左上角，侧栏图标和搜索框给它让位 */
+/* macOS 透明标题栏：红绿灯叠在左上角，侧栏顶部给它让位 */
 [data-os="macos"] .aside { padding-top: 52px; }
-[data-os="macos"] .toolbar { padding-left: 34px; }
+/* macOS 下顶栏内容下沉，和侧栏软件名保持同一水平线 */
+[data-os="macos"] .toolbar {
+  height: 88px;
+  align-items: flex-end;
+  padding-bottom: 8px;
+}
 
 /* ── 顶部工具栏 ─────────────────────────────────────── */
 .toolbar {
   position: sticky; top: 0; z-index: 3;
-  height: 54px; flex: none;
+  height: 64px; flex: none;
   display: flex; align-items: center;
   padding: 0 22px;
   background: transparent;
   border-bottom: 1px solid var(--separator);
 }
 .search { display: flex; width: 100%; max-width: 520px; gap: 8px; }
+.toolbar-icon {
+  appearance: none; border: 0; background: transparent; flex: none;
+  margin-left: auto; width: 32px; height: 32px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  /* 设置是次要入口：弱化显示，悬停和点击都不改变颜色与背景 */
+  color: var(--font-label); opacity: .6; cursor: pointer;
+}
+.toolbar-icon .icon { width: 18px; height: 18px; }
 .search input {
   flex: 1; min-width: 0;
   border: 1px solid var(--border);
@@ -117,6 +160,22 @@ button, input { font: inherit; }
 }
 .search input:focus { border-color: var(--primary); }
 .search input::placeholder { color: var(--font-muted); }
+/* 搜索联想：挂在输入框下方，只展示本地数据 */
+.search-box { position: relative; flex: 1; min-width: 0; }
+.search-box input { width: 100%; }
+.search-suggest {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px);
+  z-index: 30; margin: 0; padding: 4px; list-style: none;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: 0 8px 24px var(--shadow);
+  max-height: 260px; overflow-y: auto;
+}
+.search-suggest li {
+  padding: 8px 10px; border-radius: 4px;
+  font-size: var(--fs-13); color: var(--font);
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.search-suggest li.active { background: var(--primary-alpha); color: var(--primary-text); }
 .search button {
   border: none; border-radius: 4px; padding: 7px 18px;
   background: var(--primary); color: var(--text-on-primary); cursor: pointer; font-size: var(--fs-13);
@@ -154,61 +213,101 @@ button, input { font: inherit; }
 }
 .history-chip:hover { background: var(--bg-chip-hover); }
 .history-chip:active { background: var(--primary-alpha); }
-/* 搜索首页 · 猜你喜欢：文字压在封面左下，播放按钮居中 */
+/* 搜索首页 · 猜你喜欢：标题在卡片外上方，封面不被遮挡 */
+.guess-title {
+  flex: none;
+  margin: 16px 15px 0;
+  font-size: var(--fs-14); font-weight: 400; color: var(--font-label);
+}
 .guess-card {
   position: relative; flex: none;
   display: block; width: calc(100% - 30px);
   /* 保持 4:1，让四张封面各自接近正方形，完整显示不被横向裁切 */
   aspect-ratio: 4 / 1; height: auto;
-  margin: 16px 15px 0; padding: 0;
+  margin: 10px 15px 0; padding: 0;
   border: 1px solid var(--border); border-radius: 8px;
   overflow: hidden; background: linear-gradient(135deg, #2a2e3a, #1e2028 55%, #232634); cursor: pointer;
 }
-.guess-covers { position: absolute; inset: 0; display: flex; gap: 2px; background: var(--bg-sunken); }
+.guess-covers { position: absolute; inset: 0; display: flex; gap: 2px; background: var(--bg-sunken); transition: filter .2s; }
+/* 悬停时封面轻微提亮，配合播放指针提示可点击播放 */
+.guess-card:not(:disabled):hover .guess-covers { filter: brightness(1.06); }
 .guess-tile { position: relative; flex: 1 1 0; min-width: 0; background-size: cover; background-position: center; }
 .guess-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-.guess-mask {
-  position: absolute; inset: 0;
-  background: linear-gradient(to bottom, transparent 45%, rgba(0, 0, 0, .65));
-  color: #fff;
-}
-.guess-card:hover .guess-mask { background: linear-gradient(to bottom, transparent 40%, rgba(0, 0, 0, .75)); }
-.guess-label {
-  position: absolute; left: 18px; bottom: 15px;
-  font-size: 18px; font-weight: 500; line-height: 1; letter-spacing: .02em;
-  color: rgba(255, 255, 255, .95);
-  text-shadow: 0 1px 8px rgba(0, 0, 0, .6);
-}
 .guess-play {
   position: absolute; left: 50%; top: 50%;
   width: 48px; height: 48px;
   transform: translate(-50%, -50%);
   display: grid; place-items: center;
   border-radius: 50%;
-  background: rgba(0, 0, 0, .35);
-  backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, .4);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
   color: #fff;
+  /* 默认只显示封面，悬停或键盘聚焦时显示播放键 */
+  opacity: 0;
   transition: opacity .2s, background-color .2s;
 }
-/* 播放键常驻，方便发现入口；只有播放中的暂停键默认隐藏，悬停/聚焦时淡入 */
-.guess-card.is-playing .guess-play { opacity: 0; }
-.guess-card.is-playing:hover .guess-play,
-.guess-card.is-playing:focus-visible .guess-play { opacity: 1; }
-.guess-card:hover .guess-play { background: rgba(0, 0, 0, .5); }
+.guess-card:not(:disabled):hover .guess-play,
+.guess-card:focus-visible .guess-play { opacity: 1; }
+.guess-card:disabled .guess-play { display: none; }
 .guess-play .icon { width: 18px; height: 18px; }
 .guess-card:disabled { cursor: default; }
+/* 猜你喜欢正在播放：底部渐变 + 半透明胶囊，保证在拼图封面上清晰可读 */
+.guess-card.is-active { cursor: default; }
+.guess-playing {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: flex; align-items: center; justify-content: center;
+  height: 38px;
+  background: linear-gradient(to top, rgba(0, 0, 0, .5), transparent);
+  pointer-events: none;
+}
+.guess-playing-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 24px; padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .4);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: #fff; font-size: 12px; letter-spacing: .5px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+}
+.guess-bars { display: inline-flex; align-items: flex-end; gap: 2px; }
+.guess-bars i {
+  width: 3px; height: 9px;
+  border-radius: 2px;
+  background: #fff;
+  transform-origin: bottom;
+  animation: guess-eq .9s ease-in-out infinite;
+}
+.guess-bars i:nth-child(2) { height: 14px; animation-delay: .15s; }
+.guess-bars i:nth-child(3) { height: 7px; animation-delay: .3s; }
+@keyframes guess-eq {
+  0%, 100% { transform: scaleY(.5); }
+  50% { transform: scaleY(1); }
+}
 .blank-label { flex: 1; display: flex; align-items: center; justify-content: center; }
 .blank-label p { margin: 0; font-size: var(--fs-24); color: var(--font-label); text-align: center; }
 
-/* 我的列表页（四个列表由侧栏一级入口切换） */
+/* 我的列表页：由侧栏切换，内容区占满 */
 .my-lists-page { display: flex; height: 100%; margin: -16px -22px 0; }
-.my-list-main { flex: 1; min-width: 0; padding: 16px 22px; overflow-y: auto; }
+/* 列表页整体不滚动：工具条和表头固定，只有下面的列表滚动 */
+.my-list-main {
+  flex: 1; min-width: 0; min-height: 0;
+  padding: 16px 22px;
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.my-list-main > .empty { flex: none; }
+.my-list-main > .download-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 
 .temp-toolbar {
+  flex: none;
   display: flex; align-items: center; justify-content: space-between;
   padding: 2px 0 10px; font-size: var(--fs-12); color: var(--font-label);
 }
 .temp-actions { display: flex; gap: 8px; }
+/* 搜索结果来自哪个平台（一次搜索同源），跟在「共 N 首」后面 */
+.search-source { margin-left: 6px; color: var(--font-muted); }
 
 .download-list { list-style: none; margin: 0; padding: 0; }
 .download-item {
@@ -244,6 +343,20 @@ button, input { font: inherit; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .download-text.error { color: var(--love); }
+/* 已下载任务：悬停显示文件夹按钮，点击在系统文件管理器中定位 */
+.download-reveal {
+  flex: none; width: 22px; height: 22px; padding: 0;
+  display: grid; place-items: center;
+  border: none; background: none; color: var(--font-label);
+  cursor: pointer; opacity: 0; transition: opacity .15s, color .15s;
+}
+.download-item:hover .download-reveal { opacity: 1; }
+/* 键盘聚焦时也显示图标按钮，避免 opacity:0 时焦点不可见 */
+.download-item:focus-within .download-reveal,
+.download-item:focus-within .download-remove { opacity: 1; }
+.download-reveal:hover { color: var(--primary-text); }
+.download-reveal .icon { width: 13px; height: 13px; }
+
 .download-remove {
   flex: none; width: 22px; height: 22px; padding: 0;
   display: grid; place-items: center;
@@ -265,6 +378,7 @@ button, input { font: inherit; }
 
 
 .search-pager {
+  flex: none;
   display: flex; align-items: center; justify-content: center;
   padding: 12px 2px 4px; font-size: var(--fs-12); color: var(--font-label);
 }
@@ -273,7 +387,8 @@ button, input { font: inherit; }
 .search-pager button:disabled { opacity: .45; cursor: default; }
 
 /* 内容区与底栏同为 1100px 居中：宽屏时两侧留白对齐，窄屏保持 22px */
-.content { flex: 1; padding: 16px max(22px, calc((100% - 1100px) / 2)) 92px; overflow-y: auto; }
+/* 内容区是唯一的滚动容器：顶栏固定在上方，列表不会从它下面穿过 */
+.content { flex: 1; min-height: 0; padding: 16px max(22px, calc((100% - 1100px) / 2)) 92px; overflow-y: auto; }
 /* 页面自身带滚动容器时，禁止外层再出现滚动条 */
 .content-fixed { overflow: hidden; }
 
@@ -305,7 +420,7 @@ button, input { font: inherit; }
 .empty h2 { color: var(--font); font-size: var(--fs-16); margin: 0 0 6px; font-weight: 500; }
 .empty p { margin: 0; font-size: var(--fs-12); }
 
-.results { list-style: none; margin: 0; padding: 0; }
+.results { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .track {
   display: flex; align-items: center; gap: 12px;
   padding: 8px 10px; border-radius: 4px;
@@ -317,15 +432,16 @@ button, input { font: inherit; }
 .track:hover { background: var(--bg-hover); }
 .track.active { border-left-color: var(--primary); background: var(--primary-alpha); }
 
-.song-list { min-height: 0; }
+/* 歌曲列表：表头固定，只有 results 自己滚动 */
+.song-list { display: flex; flex-direction: column; min-height: 0; }
+.content > .song-list { height: 100%; }
+.my-list-main > .song-list { flex: 1 1 auto; }
 .result-head {
-  position: sticky; top: 0; z-index: 1;
+  flex: none;
   display: flex; align-items: center; gap: 12px;
   padding: 6px 10px 6px 13px;
   border-bottom: 1px solid var(--separator);
-  background: rgba(var(--bg-rgb, 26, 28, 34), .85);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: rgb(var(--bg-rgb, 26, 28, 34));
   color: var(--font-label); font-size: var(--fs-11);
 }
 .result-head .col-name { color: var(--font-label); font-size: var(--fs-11); font-weight: 400; }
@@ -340,11 +456,30 @@ button, input { font: inherit; }
   color: var(--font); font-size: var(--fs-13);
 }
 .name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 标出非默认来源（如 B站） */
+.source-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-chip);
+  color: var(--font-label);
+  font-size: var(--fs-11);
+  line-height: 16px;
+}
 .col-singer, .col-album {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--font-label); font-size: var(--fs-11);
 }
 .col-singer { flex: 0 0 18%; }
+
+/* 歌手名可点击搜索，悬停时给出可点击反馈 */
+.singer-link {
+  cursor: pointer;
+}
+.singer-link:hover {
+  color: var(--primary-text);
+  text-decoration: underline;
+}
 .col-album { flex: 0 0 22%; }
 .col-time {
   flex: 0 0 52px; text-align: right;
@@ -522,13 +657,14 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
   position: relative; display: flex; align-items: center; gap: 14px;
   height: 100%; max-width: 1100px; margin: 0 auto;
 }
-.bar-main { flex: 1 1 auto; display: flex; align-items: center; gap: 14px; min-width: 0; }
+/* 左侧信息只占左半区，给中间控制键留出空间，长歌名在这里截断 */
+.bar-main { flex: 1 1 auto; max-width: calc(50% - 80px); display: flex; align-items: center; gap: 14px; min-width: 0; }
 .playing-info {
   flex: 1 1 auto; min-width: 0; overflow: hidden;
   display: flex; flex-direction: column; justify-content: center; gap: 3px;
 }
 .song-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
-.song-name { color: var(--font-label); font-size: var(--fs-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.song-name { flex: 0 1 auto; min-width: 0; color: var(--font-label); font-size: var(--fs-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song-artist {
   flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--font-label); font-size: var(--fs-11);
@@ -576,7 +712,6 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
   cursor: pointer; transition: color .1s;
 }
 .bar-btn .icon { width: 24px; height: 24px; opacity: .65; transition: opacity .1s; }
-/* 下载图标是满版矩形图形，视觉上比心形/模式大，单独缩一档 */
 .bar-btn:hover .icon { opacity: .9; }
 .bar-btn:active .icon { opacity: 1; }
 .bar-btn.fav:hover { color: var(--love); }
@@ -681,10 +816,10 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 
 /* 控制键绝对居中：与左右内容在同一水平线，且不受两侧宽度差影响 */
 .controls {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
   display: flex; align-items: center; gap: 12px;
 }
-/* 与右侧功能按钮统一：30px 点击区、24px 图标、同样的透明度反馈 */
+/* 与右侧功能按钮统一：34px 点击区、同样的透明度反馈 */
 .controls button {
   position: relative;
   width: 34px; height: 34px;
@@ -737,7 +872,8 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 
 /* 全屏歌词：左侧封面信息 + 右侧歌词，底部播放栏保持可用 */
 .lyric-stage {
-  position: fixed; left: 0; right: 0; top: 0; bottom: 70px; z-index: 3;
+  /* 从侧栏右侧开始，避免全屏歌词透到透明的侧栏下面（侧栏宽度 168px） */
+  position: fixed; left: 168px; right: 0; top: 0; bottom: 70px; z-index: 3;
   display: flex; align-items: center;
   gap: clamp(24px, 5vw, 72px);
   box-sizing: border-box;
@@ -762,12 +898,34 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
   flex: none; width: min(38%, 360px); min-width: 0;
   display: flex; flex-direction: column; align-items: center;
 }
-.lyric-stage-cover {
+/* 歌词全屏页封面：黑胶唱片，播放时旋转 */
+.disc {
+  position: relative;
   width: 100%; max-width: 320px; aspect-ratio: 1;
-  border-radius: 12px; object-fit: cover;
-  background: var(--bg-elevated);
-  display: flex; align-items: center; justify-content: center;
-  color: var(--font-muted); font-size: var(--fs-44);
+  flex: none; border-radius: 50%;
+  display: grid; place-items: center;
+  background:
+    radial-gradient(circle at 35% 28%, rgba(255, 255, 255, .07), transparent 55%),
+    repeating-radial-gradient(circle at center, rgba(255, 255, 255, .05) 0 1px, transparent 1px 5px),
+    radial-gradient(circle at center, #26262c 0%, #141417 55%, #0d0d10 100%);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(255, 255, 255, .05);
+  /* 暂停时冻结在当前角度，恢复播放继续转 */
+  animation: disc-spin 16s linear infinite;
+  animation-play-state: paused;
+}
+.disc.spinning { animation-play-state: running; }
+.disc-cover {
+  width: 62%; height: 62%; border-radius: 50%;
+  object-fit: cover; display: block;
+  box-shadow: 0 0 0 6px rgba(0, 0, 0, .55), 0 2px 10px rgba(0, 0, 0, .5);
+}
+.disc-cover.placeholder {
+  display: grid; place-items: center;
+  background: var(--bg-elevated); color: var(--font-muted); font-size: var(--fs-30);
+}
+@keyframes disc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .disc { animation: none; }
 }
 .lyric-stage-title {
   margin-top: 18px; max-width: 100%;
@@ -800,7 +958,8 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 @media (max-width: 760px) {
   .lyric-stage { flex-direction: column; align-items: stretch; gap: 14px; padding: 56px 20px 16px; }
   .lyric-stage-main { flex-direction: row; width: 100%; justify-content: flex-start; gap: 12px; }
-  .lyric-stage-cover { width: 72px; max-width: 72px; border-radius: 8px; font-size: var(--fs-24); }
+  .disc { width: 72px; max-width: 72px; }
+  .disc-cover.placeholder { font-size: var(--fs-24); }
   .lyric-stage-title { margin-top: 0; font-size: var(--fs-16); text-align: left; }
   .lyric-stage-artist { margin-top: 2px; text-align: left; }
   .lyric-stage-lines { padding: 8px 0 12px; gap: 10px; }

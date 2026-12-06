@@ -1,6 +1,6 @@
 [package]
 name = "lx-music-tauri-lite"
-version = "0.1.0"
+version = "0.1.34"
 description = "A lightweight music player prototype"
 authors = ["Any Music"]
 edition = "2021"
@@ -25,3 +25,4 @@ flate2 = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 lofty = "0.25.5"
+sha2 = "0.10"

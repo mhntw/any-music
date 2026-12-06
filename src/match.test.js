@@ -6,10 +6,15 @@ import {
   intervalSeconds,
   isBadBiliTitle,
   lyricLineIndex,
+  matchSearchSuggestion,
   normalizeMatchText,
+  searchSuggestionScore,
   parseLrcText,
   pickFallbackTrack,
+  primarySongName,
   scoreBiliCandidate,
+  songNameVariants,
+  splitSingers,
 } from './match.js'
 
 test('parseLrcText 解析时间轴并排序', () => {
@@ -146,4 +151,79 @@ test('pickFallbackTrack 优先同名同歌手，再退回同名', () => {
   assert.equal(pickFallbackTrack([{ id: 3, name: '七里香', singer: '周杰伦' }], track), null)
   assert.equal(pickFallbackTrack([], track), null)
   assert.equal(pickFallbackTrack(null, track), null)
+})
+
+test('primarySongName 去掉影视主题曲副标题', () => {
+  assert.equal(primarySongName('蜉蝣志-《凡人修仙传》电视剧问心曲'), '蜉蝣志')
+  // 普通歌名和含连字符的数字歌名保持原样
+  assert.equal(primarySongName('晴天 - 周杰伦'), '晴天 - 周杰伦')
+  assert.equal(primarySongName('1-800-273-8255'), '1-800-273-8255')
+})
+
+test('isBadBiliTitle 过滤影视剪辑、混剪和鼓谱', () => {
+  assert.equal(isBadBiliTitle('你我这凡人过客--《蜉蝣志》动画群像剪辑'), true)
+  assert.equal(isBadBiliTitle('蜉蝣志《凡人修仙传》【石岩】动态鼓谱'), true)
+  assert.equal(isBadBiliTitle('蜉蝣志 - 石岩'), false)
+})
+
+test('songNameVariants 覆盖常见歌名格式', () => {
+  assert.deepEqual(songNameVariants('蜉蝣志-《凡人修仙传》电视剧问心曲', '石岩'), [
+    '蜉蝣志',
+    '蜉蝣志-《凡人修仙传》电视剧问心曲',
+  ])
+  assert.deepEqual(songNameVariants('晴天 feat. 袁咏琳', '周杰伦'), ['晴天', '晴天 feat. 袁咏琳'])
+  assert.deepEqual(songNameVariants('晴天 - 周杰伦', '周杰伦'), ['晴天 - 周杰伦', '晴天'])
+})
+
+test('scoreBiliCandidate 能匹配带影视副标题的歌名', () => {
+  const track = { name: '蜉蝣志-《凡人修仙传》电视剧问心曲', singer: '石岩', interval: '04:10' }
+  const item = {
+    songmid: 'BV1',
+    name: '蜉蝣志 - 石岩',
+    singer: '石岩',
+    interval: '04:08',
+    playCount: 10000,
+  }
+  const hit = scoreBiliCandidate(track, item)
+  assert.ok(hit)
+  assert.equal(hit.item.songmid, 'BV1')
+})
+
+test('splitSingers 拆分多歌手并去重', () => {
+  assert.deepEqual(splitSingers('周杰伦/费玉清'), ['周杰伦', '费玉清'])
+  assert.deepEqual(splitSingers('A & B'), ['A', 'B'])
+  assert.deepEqual(splitSingers('周杰伦 feat. 费玉清'), ['周杰伦', '费玉清'])
+  assert.deepEqual(splitSingers('周杰伦'), ['周杰伦'])
+  assert.deepEqual(splitSingers('A/B/C'), ['A', 'B'])
+  assert.deepEqual(splitSingers(''), [])
+  assert.deepEqual(splitSingers(null), [])
+})
+
+test('matchSearchSuggestion 支持中文与拼音联想', () => {
+  // 中文包含匹配
+  assert.equal(matchSearchSuggestion('周杰伦', '周杰'), true)
+  // 全拼、首字母、歌名中间片段
+  assert.equal(matchSearchSuggestion('周杰伦', 'zhoujielun'), true)
+  assert.equal(matchSearchSuggestion('周杰伦', 'zjl'), true)
+  assert.equal(matchSearchSuggestion('周杰伦', 'jielun'), true)
+  assert.equal(matchSearchSuggestion('稻香', 'daoxiang'), true)
+  assert.equal(matchSearchSuggestion('稻香', 'dx'), true)
+  // 多音字歌名按上下文取音
+  assert.equal(matchSearchSuggestion('求佛', 'qiufo'), true)
+  assert.equal(matchSearchSuggestion('起风了', 'qifengle'), true)
+  assert.equal(matchSearchSuggestion('死了都要爱', 'siledouyaoai'), true)
+  // 括号里的 Live 不参与拼音首字母，避免误命中
+  assert.equal(matchSearchSuggestion('起风了 (Live)', 'qifengle'), true)
+  assert.equal(matchSearchSuggestion('自己 (Live)', 'zjl'), false)
+  assert.equal(matchSearchSuggestion('自己', 'zj'), true)
+  // 不相关输入不命中
+  assert.equal(matchSearchSuggestion('稻香', 'xy'), false)
+  assert.equal(matchSearchSuggestion('稻香', 'zhoujielun'), false)
+  // 非中文词按普通包含匹配
+  assert.equal(matchSearchSuggestion('Hello', 'hel'), true)
+  assert.equal(matchSearchSuggestion('Hello', 'abc'), false)
+  // 全拼完全一致的候选要排在只包含匹配的候选前面
+  assert.ok(searchSuggestionScore('晴天', 'qingtian') < searchSuggestionScore('恨海情天', 'qingtian'))
+  // 同为全拼一致时，原名更短的排前面
+  assert.ok(searchSuggestionScore('起风了', 'qifengle') < searchSuggestionScore('起风了remix', 'qifengle'))
 })

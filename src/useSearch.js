@@ -1,14 +1,26 @@
 import { ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { createTtlCache } from './utils'
+import { intervalSeconds, normalizeMatchText, songNameVariants } from './match.js'
+import { createTtlCache } from './utils.js'
 
-// 搜索与分页：平台按酷我 → QQ → B站 顺序兜底，命中后分页沿用同一平台。
-// 关键词、设置、错误提示由 App.vue 注入，搜索历史与首页数据通过回调触发。
+// 搜索与分页：酷我为主、网易云补充，两个平台并行取数后合并去重。
+// 关键词、错误提示和页面状态由 App.vue 注入，搜索历史与首页数据通过回调触发。
 export function useSearch(options = {}) {
-  const { keyword, error, activeNav, hotWords, addSearchHistory, loadHotWords, loadGuessCovers } = options
+  const {
+    keyword,
+    error,
+    activeNav,
+    hotWords,
+    addSearchHistory,
+    loadHotWords,
+    loadGuessCovers,
+    // 允许注入请求实现，便于单独验证异步搜索流程
+    request = invoke,
+  } = options
 
-  // 固定每页 20 条；不提供界面配置，避免多一个无意义的设置项
+  // 酷我每页 20 条，网易云补充 10 条，合并后每页最多 30 条
   const SEARCH_LIMIT = 20
+  const WY_SEARCH_LIMIT = 10
 
   const tracks = ref([])
   const loading = ref(false)
@@ -18,58 +30,129 @@ export function useSearch(options = {}) {
   const hasMore = ref(false)
   // 搜索请求序号：只接受最后一次搜索的结果，避免慢响应覆盖新结果
   let searchSeq = 0
-  // B 站搜索有频率风控，同一关键词短期内复用结果，减少请求次数
-  const biliSearchCache = createTtlCache(3 * 60 * 1000, 40)
-  // 酷我/QQ 搜索结果短缓存，避免重复点搜索产生相同请求
+  // 搜索结果短缓存，避免重复点搜索产生相同请求
   const searchResultCache = createTtlCache(2 * 60 * 1000, 40)
+  // 当前搜索结果的来源说明，供结果页标注
+  const platformLabel = ref('')
 
-  // 不显示平台切换：按酷我 → QQ → B站 顺序兜底，仅在“请求成功但没有结果”时降级；
-  // 本次搜索命中哪个平台，后续分页就沿用哪个平台
-  const SEARCH_PLATFORMS = [
-    { id: 'kw', command: 'search_music' },
-    { id: 'tx', command: 'search_tx' },
-    { id: 'bili', command: 'search_bili' },
-  ]
-  let searchPlatform = 'kw'
-
-  async function fetchPlatformPage(platform, q, page) {
-    const cacheKey = `${platform.id}|${q}|${page}`
-    const cache = platform.id === 'bili' ? biliSearchCache : searchResultCache
-    const key = platform.id === 'bili' ? `${q}|${page}` : cacheKey
-    const cached = cache.get(key)
+  // 单个平台的搜索页：失败按空结果处理，避免一个平台异常拖垮整次搜索
+  async function fetchPage(source, q, page, limit) {
+    const key = `${source}|${q}|${page}|${limit}`
+    const cached = searchResultCache.get(key)
     if (cached) return cached
-    const result = await invoke(platform.command, {
-      keyword: q,
-      limit: SEARCH_LIMIT,
-      page,
+    try {
+      const result = await request(source === 'wy' ? 'search_wy' : 'search_music', {
+        keyword: q,
+        limit,
+        page,
+      })
+      const list = Array.isArray(result) ? result : []
+      if (list.length) searchResultCache.set(key, list)
+      return list
+    } catch (_) {
+      return []
+    }
+  }
+
+  // 酷我搜索会混入有声书、相声、评书等非音乐内容，按来源账号、标题特征和时长过滤
+  const NON_MUSIC_ARTIST = /喜马拉雅|懒人听书|酷我听书|蜻蜓|荔枝|听书/
+  const NON_MUSIC_TITLE = /评书|相声|有声书|有声小说|广播剧|睡前故事|儿童故事|听书|电台|播客|脱口秀|第\s*\d+\s*[集章回]/
+  function isMusicTrack(track) {
+    const name = track?.name || ''
+    const singer = track?.singer || ''
+    if (NON_MUSIC_ARTIST.test(singer) || NON_MUSIC_ARTIST.test(name)) return false
+    if (NON_MUSIC_TITLE.test(name) || NON_MUSIC_TITLE.test(singer)) return false
+    // 单集超过 10 分钟基本是有声书或相声，不是歌曲
+    return intervalSeconds(track?.interval) <= 600
+  }
+
+  // 平台在没有精确结果时会按模糊匹配塞入无关歌曲，歌名和歌手都对不上的直接丢掉
+  function isRelevant(track, query) {
+    const tokens = String(query)
+      .split(/\s+/)
+      .map(normalizeMatchText)
+      .filter(token => token.length >= 2)
+    if (!tokens.length) return true
+    const name = normalizeMatchText(track?.name)
+    const singer = normalizeMatchText(track?.singer)
+    // 专辑名也算命中：用户直接搜专辑名时能拿到该专辑的歌
+    const album = normalizeMatchText(track?.albumName)
+    const hit = (text, token) => Boolean(text) && (text.includes(token) || token.includes(text))
+    return tokens.some(token => hit(name, token) || hit(singer, token) || hit(album, token))
+  }
+
+  // 两个平台都有同一首歌时只保留先到的酷我版本
+  function dedupeTracks(list) {
+    const seen = new Set()
+    return list.filter(track => {
+      const key = `${normalizeMatchText(track?.name || '')}|${normalizeMatchText(track?.singer || '')}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
     })
-    const list = Array.isArray(result) ? result : []
-    if (list.length) cache.set(key, list)
-    return list
+  }
+
+  function scrollResultsTop() {
+    document.querySelector('.content .results')?.scrollTo({ top: 0 })
+  }
+
+  async function runQuery(q, page, seq) {
+    // 两个平台并行取同一页：酷我在前，网易云补充在后
+    const [kwList, wyList] = await Promise.all([
+      fetchPage('kw', q, page, SEARCH_LIMIT),
+      fetchPage('wy', q, page, WY_SEARCH_LIMIT),
+    ])
+    if (seq !== searchSeq) return null
+    const merged = dedupeTracks([...kwList, ...wyList])
+    const filtered = merged.filter(track => isMusicTrack(track) && isRelevant(track, q))
+    return { kwList, wyList, filtered }
   }
 
   async function fetchSearchPage(page, seq) {
     const q = keyword.value.trim()
     if (!q) return false
-    const platforms =
-      page === 0 ? SEARCH_PLATFORMS : SEARCH_PLATFORMS.filter(item => item.id === searchPlatform)
-    for (const platform of platforms) {
-      const list = await fetchPlatformPage(platform, q, page)
-      if (seq !== searchSeq) return false
-      // 第一页取第一个有结果的平台；后续分页只认本次命中的平台，空页也照常显示
-      if (page > 0 || list.length) {
-        searchPlatform = platform.id
-        tracks.value = list
-        searchPage.value = page
-        hasMore.value = list.length >= SEARCH_LIMIT
-        document.querySelector('.content')?.scrollTo({ top: 0 })
-        return true
+
+    let result = await runQuery(q, page, seq)
+    if (!result) return false
+    // 长歌名（影视主题曲等）原样搜不到时，退回主歌名再搜一次
+    if (!result.filtered.length && page === 0) {
+      const primary = songNameVariants(q, '')[0]
+      if (primary && normalizeMatchText(primary) !== normalizeMatchText(q)) {
+        const retry = await runQuery(primary, page, seq)
+        if (!retry) return false
+        if (retry.filtered.length) result = retry
       }
     }
+
+    const { kwList, wyList, filtered } = result
+    if (filtered.length) {
+      tracks.value = filtered
+      searchPage.value = page
+      // 任一平台还有下一页就允许继续翻页
+      hasMore.value = kwList.length >= SEARCH_LIMIT || wyList.length >= WY_SEARCH_LIMIT
+      // 按当前页实际命中的平台标注来源
+      const sources = new Set(filtered.map(track => track.source))
+      platformLabel.value = [
+        sources.has('kw') ? '酷我' : '',
+        sources.has('wy') ? '网易云' : '',
+      ]
+        .filter(Boolean)
+        .join(' / ')
+      scrollResultsTop()
+      return true
+    }
+
+    // 翻页时整页都被过滤掉：保留已展示的结果，只停止继续翻页
+    if (page > 0) {
+      hasMore.value = false
+      return true
+    }
+
     tracks.value = []
     searchPage.value = page
     hasMore.value = false
-    document.querySelector('.content')?.scrollTo({ top: 0 })
+    platformLabel.value = ''
+    scrollResultsTop()
     return true
   }
 
@@ -89,6 +172,7 @@ export function useSearch(options = {}) {
       error.value = String(e)
       tracks.value = []
       hasMore.value = false
+      platformLabel.value = ''
     } finally {
       if (seq === searchSeq) loading.value = false
     }
@@ -109,20 +193,28 @@ export function useSearch(options = {}) {
     }
   }
 
-  // 清空搜索框时回到搜索首页（搜索历史），并取消进行中的搜索
-  watch(keyword, value => {
-    if (value.trim()) return
+  // 回到搜索首页：取消进行中的搜索并清空当前关键词、结果与状态。
+  // watch 触发时关键词已经是空值，不再重复赋值，避免重复重置。
+  function resetToHome(clearKeyword = true) {
+    if (clearKeyword) keyword.value = ''
     searchSeq += 1
     tracks.value = []
     searched.value = false
+    searchPage.value = 0
     error.value = ''
     loading.value = false
     loadingMore.value = false
     hasMore.value = false
-    searchPlatform = 'kw'
+    platformLabel.value = ''
     // 启动时没取到热词的话，回到首页再试一次
     if (!hotWords.value.length) void loadHotWords()
     void loadGuessCovers()
+  }
+
+  // 清空搜索框时回到搜索首页（搜索历史），并取消进行中的搜索
+  watch(keyword, value => {
+    if (value.trim()) return
+    resetToHome(false)
   })
 
   return {
@@ -132,7 +224,9 @@ export function useSearch(options = {}) {
     searchPage,
     loadingMore,
     hasMore,
+    platformLabel,
     search,
     gotoPage,
+    resetToHome,
   }
 }

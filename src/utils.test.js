@@ -26,6 +26,8 @@ import {
   serializeQueue,
   parseStoredQueue,
   saveJson,
+  migrateStorage,
+  STORAGE_VERSION,
 } from './utils.js'
 
 test('formatTime 处理正常与异常输入', () => {
@@ -41,14 +43,13 @@ test('formatTime 处理正常与异常输入', () => {
 test('resolvedKey / guessTrackKey 生成稳定键', () => {
   assert.equal(resolvedKey({ source: 'kw', id: '123' }), 'kw:123')
   assert.equal(resolvedKey(null), 'kw:')
-  assert.equal(guessTrackKey({ source: 'tx', id: 'abc' }), 'tx:abc')
+  assert.equal(guessTrackKey({ source: 'bili', id: 'abc' }), 'bili:abc')
   assert.equal(guessTrackKey(undefined), ':')
 })
 
 test('sourceLabelOf 收敛播放来源', () => {
   assert.equal(sourceLabelOf('B站备用源'), 'B站')
   assert.equal(sourceLabelOf('本地文件'), '本地')
-  assert.equal(sourceLabelOf('QQ 直连'), 'QQ')
   assert.equal(sourceLabelOf('酷我直链'), '酷我')
   assert.equal(sourceLabelOf('音源 星海'), '音源')
   assert.equal(sourceLabelOf(''), '')
@@ -79,6 +80,13 @@ test('downloadFileName 拼接歌名、歌手与扩展名', () => {
   )
 })
 
+test('downloadFileName 清理 Windows 非法字符和结尾空格', () => {
+  assert.equal(
+    downloadFileName({ name: 'A/B:C*D?', singer: '歌手 ', source: 'kw' }, 'https://a/1.mp3'),
+    'A_B_C_D_ - 歌手.mp3',
+  )
+})
+
 test('mergeLocalTracks 按路径去重并标记来源', () => {
   const existing = [{ path: '/a.mp3', name: 'A' }]
   const loaded = [
@@ -99,7 +107,6 @@ test('pickQuality 按支持档位从高到低选择', () => {
   // 固定使用 320k，不请求 FLAC（WKWebView 的 FLAC seek 不准）
   assert.equal(pickQuality({ types: [{ kind: 'flac' }, { type: '320k' }] }), '320k')
   assert.equal(pickQuality({ types: [{ type: 'flac24bit' }] }), '128k')
-  assert.equal(pickQuality({ source: 'tx', types: [] }), '320k')
   assert.equal(pickQuality({ source: 'kw' }), '128k')
 })
 
@@ -374,6 +381,23 @@ test('saveJson 写入抛错时返回 false', () => {
     assert.equal(events.length, 1)
   } finally {
     globalThis.window = originalWindow
+    globalThis.localStorage = originalStorage
+  }
+})
+
+test('migrateStorage 首次运行写入当前版本，重复执行保持幂等', () => {
+  const originalStorage = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, value),
+  }
+  try {
+    migrateStorage()
+    assert.equal(store.get('any-music-storage-version'), String(STORAGE_VERSION))
+    migrateStorage()
+    assert.equal(store.get('any-music-storage-version'), String(STORAGE_VERSION))
+  } finally {
     globalThis.localStorage = originalStorage
   }
 })

@@ -2111,7 +2111,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lx-music-tauri-lite"
-version = "0.1.0"
+version = "0.1.34"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2121,6 +2121,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

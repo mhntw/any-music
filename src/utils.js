@@ -31,6 +31,36 @@ function notifyStorageFailed(key) {
   window.dispatchEvent(new CustomEvent('storage-write-failed', { detail: key }))
 }
 
+// 本地数据结构版本：存储格式变更时版本号 +1，并在 MIGRATIONS 里补一条迁移
+export const STORAGE_VERSION = 1
+const STORAGE_VERSION_KEY = 'any-music-storage-version'
+// 版本号 -> 迁移函数，启动时从旧版本逐级执行到当前版本
+const MIGRATIONS = {
+  1: () => {}, // 首个版本，无历史数据需要转换
+}
+
+// 统一升级本地数据；失败时保留旧版本号，下次启动重试
+export function migrateStorage() {
+  let current = 0
+  try {
+    const saved = Number(localStorage.getItem(STORAGE_VERSION_KEY))
+    current = Number.isFinite(saved) && saved > 0 ? saved : 0
+  } catch (_) {}
+  if (current >= STORAGE_VERSION) return
+  for (let version = current + 1; version <= STORAGE_VERSION; version++) {
+    const migrate = MIGRATIONS[version]
+    if (!migrate) continue
+    try {
+      migrate()
+    } catch (_) {
+      return
+    }
+  }
+  try {
+    localStorage.setItem(STORAGE_VERSION_KEY, String(STORAGE_VERSION))
+  } catch (_) {}
+}
+
 // 会话缓存上限：按写入顺序淘汰最旧的，播放中的条目由调用方保护
 export const SESSION_CACHE_LIMIT = 200
 
@@ -74,7 +104,6 @@ export function sourceLabelOf(via) {
   const text = String(via || '')
   if (text.startsWith('本地')) return '本地'
   if (text.startsWith('B站')) return 'B站'
-  if (text.startsWith('QQ')) return 'QQ'
   if (text.startsWith('酷我')) return '酷我'
   if (text.startsWith('音源')) return '音源'
   return ''
@@ -97,8 +126,18 @@ export function pickExt(track, url) {
   return '.mp3'
 }
 
+// Windows 文件名不能包含 \ / : * ? " < > |，也不能以空格或点结尾
+function sanitizeFileNamePart(value) {
+  return String(value || '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/[\s.]+$/, '')
+    .trim()
+}
+
 export function downloadFileName(track, url) {
-  return `${track.name} - ${track.singer}${pickExt(track, url)}`
+  const name = sanitizeFileNamePart(track.name) || '未命名'
+  const singer = sanitizeFileNamePart(track.singer) || '未知歌手'
+  return `${name} - ${singer}${pickExt(track, url)}`
 }
 
 // 合并本地音乐列表：按路径去重，新条目统一标记为 local
@@ -120,8 +159,8 @@ export function pickQuality(track) {
   for (const level of QUALITY_RANK) {
     if (types.includes(level)) return level
   }
-  // QQ 搜索结果未标注档位，先按 320k 尝试，失败会自动回落到 128k
-  return track?.source === 'tx' ? '320k' : '128k'
+  // 搜索结果未标注档位时按 128k 请求
+  return '128k'
 }
 
 export function normalizeUrl(value) {

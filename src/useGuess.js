@@ -6,6 +6,7 @@ import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
 import guessCover3 from './assets/guess-cover-3.jpg'
 import guessCover4 from './assets/guess-cover-4.jpg'
+import commonMusic from './assets/common-music.json'
 
 const GUESS_LIMIT = 20
 // 猜你喜欢卡片的封面拼贴缓存键
@@ -14,9 +15,11 @@ const GUESS_COVERS_KEY = 'any-music-guess-covers'
 // 猜你喜欢：收藏/最近播放提取歌手做种子，用酷我搜索补充同歌手歌曲，
 // 搜索失败或没有种子时退回本地打散。播放与列表数据由 App.vue 注入。
 export function useGuess(options = {}) {
-  const { favorites, tempList, play, togglePlay, current, extras, error, findKwFallback, resolveTrackUrl } = options
+  const { favorites, tempList, play, current, extras, error, findKwFallback, resolveTrackUrl } = options
 
   const guessing = ref(false)
+  // 队列已生成、正在等待第一首解析出声：先恢复卡片，避免一直显示“正在挑选…”
+  const starting = ref(false)
   const guessQueue = ref(null)
   // 额外保存原始数组引用：ref 会把数组包成响应式代理，
   // 直接用 guessQueue.value === list 比较永远不成立，导致播放时误清标记
@@ -140,11 +143,40 @@ export function useGuess(options = {}) {
         neteaseFresh.push(track)
       }
     } catch (_) {}
-    // 本地收藏/最近、同歌手、网易云新歌三路轮流混排，避免连续同源
+    // 冷启动兜底：没有收藏/历史，或同歌手与网易云新歌都没取到内容时，
+    // 从内置词库抽 6 位不同歌手的经典歌，按歌名+歌手在酷我找可播放版本
+    const lexiconFresh = []
+    if (seeds.length === 0 || (!artistFresh.length && !neteaseFresh.length)) {
+      const picks = []
+      const usedArtists = new Set()
+      for (const item of shuffleList(commonMusic)) {
+        if (!item?.name || !item?.singer) continue
+        const artist = normalizeMatchText(item.singer)
+        if (!artist || usedArtists.has(artist)) continue
+        usedArtists.add(artist)
+        picks.push(item)
+        if (picks.length >= 6) break
+      }
+      const tracks = await Promise.all(
+        picks.map(item => findKwFallback({ name: item.name, singer: item.singer })),
+      )
+      for (const track of tracks) {
+        if (!track?.id) continue
+        const key = guessTrackKey(track)
+        if (seen.has(key)) continue
+        const match = normalizeMatchText(`${track.name}${track.singer}`)
+        if (heard.has(match)) continue
+        seen.add(key)
+        heard.add(match)
+        lexiconFresh.push(track)
+      }
+    }
+    // 本地收藏/最近、同歌手、网易云新歌、内置词库四路轮流混排，避免连续同源
     const groups = [
       pickLocalTracks(6),
       shuffleList(artistFresh).slice(0, 8),
       shuffleList(neteaseFresh).slice(0, 6),
+      shuffleList(lexiconFresh).slice(0, 6),
     ]
     const queue = []
     // 同一歌手最多 2 首，避免整批都是一个人
@@ -185,25 +217,28 @@ export function useGuess(options = {}) {
   }
 
   async function playGuessYouLike() {
-    if (guessing.value) return
+    if (guessing.value || starting.value) return
     guessing.value = true
     error.value = ''
     try {
       let queue = prefetchedQueue
-      prefetchedQueue = null
       if (!queue && prefetchTask) queue = await prefetchTask
       prefetchedQueue = null
       if (!queue) queue = await buildGuessQueue()
       if (!queue.length) {
-        error.value = '先收藏或播放几首歌，再来试试'
+        error.value = '先喜欢或播放几首歌，再来试试'
         return
       }
       setGuessQueue(queue)
+      // 队列已经拿到，立即恢复卡片；第一首解析出声交给底栏显示进度
+      guessing.value = false
+      starting.value = true
       await play(0, queue)
     } catch (e) {
       error.value = '生成猜你喜欢失败：' + String(e)
     } finally {
       guessing.value = false
+      starting.value = false
     }
   }
 
@@ -215,13 +250,9 @@ export function useGuess(options = {}) {
     return guessQueue.value.some(item => guessTrackKey(item) === key)
   })
 
-  // 猜你喜欢卡片：播放中点击暂停/继续，其余情况重新生成
+  // 猜你喜欢卡片：只负责开始播放，不再切换暂停
   function onGuessClick() {
-    if (guessing.value) return
-    if (inGuessQueue.value) {
-      togglePlay()
-      return
-    }
+    if (guessing.value || starting.value || inGuessQueue.value) return
     void playGuessYouLike()
   }
 

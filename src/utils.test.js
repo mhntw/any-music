@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   formatTime,
+  friendlyError,
   resolvedKey,
   guessTrackKey,
   sourceLabelOf,
@@ -29,6 +30,22 @@ import {
   migrateStorage,
   STORAGE_VERSION,
 } from './utils.js'
+
+test('friendlyError 把常见网络错误归类成中文', () => {
+  assert.equal(friendlyError('error sending request for url (https://a.com)'), '网络连接失败，请检查网络设置')
+  assert.equal(friendlyError('dns error: failed to lookup address'), '网络连接失败，请检查网络或域名')
+  assert.equal(friendlyError('Connection refused (os error 61)'), '连接被拒绝，服务可能未启动')
+  assert.equal(friendlyError('tls handshake failed'), '安全连接失败，请检查网络环境')
+  assert.equal(friendlyError('operation timed out'), '请求超时，请稍后重试')
+  assert.equal(friendlyError('HTTP status 403'), '访问被拒绝（HTTP 403），可能需要登录或地址已失效')
+  assert.equal(friendlyError('HTTP 503'), '服务暂时不可用（HTTP 503）')
+  assert.equal(friendlyError(''), '操作失败')
+  assert.equal(friendlyError('', '搜索失败'), '搜索失败')
+  // 已经是中文的错误原样保留
+  assert.equal(friendlyError('导入本地音乐失败'), '导入本地音乐失败')
+  // 未归类的长文本截断，避免撑破界面
+  assert.equal(friendlyError('x'.repeat(200)).length, 161)
+})
 
 test('formatTime 处理正常与异常输入', () => {
   assert.equal(formatTime(0), '0:00')

@@ -34,6 +34,9 @@ struct SourceEntry {
     connect: Vec<String>,
     #[serde(default)]
     code_hash: String,
+    /// 在线导入时的原始地址，用于检查更新；本地导入为空
+    #[serde(default)]
+    source_url: String,
     code: String,
     #[serde(default = "default_enabled")]
     enabled: bool,
@@ -53,6 +56,7 @@ fn entry_meta(entry: &SourceEntry) -> Value {
         "homepage": entry.homepage,
         "connect": entry.connect,
         "codeHash": entry.code_hash,
+        "sourceUrl": entry.source_url,
         "enabled": entry.enabled,
     })
 }
@@ -97,6 +101,15 @@ fn code_hash(code: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(code.trim().as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+fn normalize_source_url(value: Option<String>) -> String {
+    value
+        .map(|url| url.trim().to_string())
+        .filter(|url| {
+            url.len() <= 1024 && (url.starts_with("http://") || url.starts_with("https://"))
+        })
+        .unwrap_or_default()
 }
 
 fn normalize_connect_rule(value: &str) -> Option<String> {
@@ -713,13 +726,25 @@ fn import_api_inner(
     _state: &State<'_, SourceState>,
     code: &str,
     name: Option<String>,
+    source_url: Option<String>,
 ) -> Result<SourceEntry, String> {
     let meta = parse_script_meta(code);
     let mut entries = load_entries(app);
-    if let Some(existing) = entries.iter().find(|item| item.code.trim() == code.trim()) {
+    let url = normalize_source_url(source_url.clone());
+    // 同一个脚本重复导入时不新增条目；如果这次带了在线地址，顺手补上，供后续检查更新
+    if let Some(index) = entries
+        .iter()
+        .position(|item| item.code.trim() == code.trim())
+    {
+        if !url.is_empty() && entries[index].source_url != url {
+            entries[index].source_url = url;
+            let entry = entries[index].clone();
+            save_entries(app, &entries)?;
+            return Ok(entry);
+        }
         return Err(format!(
             "导入失败，脚本内容与已有的源「{}」相同",
-            existing.name
+            entries[index].name
         ));
     }
     let from_meta = meta
@@ -775,6 +800,12 @@ fn import_api_inner(
             .and_then(Value::as_str)
             .unwrap_or(&code_hash(code))
             .to_string(),
+        source_url: source_url
+            .map(|url| url.trim().to_string())
+            .filter(|url| {
+                url.len() <= 1024 && (url.starts_with("http://") || url.starts_with("https://"))
+            })
+            .unwrap_or_default(),
         code: code.trim().to_string(),
         enabled: true,
     };
@@ -829,11 +860,77 @@ pub fn import_api(
     state: State<'_, SourceState>,
     code: String,
     name: Option<String>,
+    source_url: Option<String>,
 ) -> Result<Value, String> {
     ensure_main(&window)?;
-    let api_info = import_api_inner(&app, &state, &code, name)?;
+    let api_info = import_api_inner(&app, &state, &code, name, source_url)?;
     Ok(json!({
         "apiInfo": entry_meta(&api_info),
+        "apiList": api_list(&app),
+    }))
+}
+
+/// 用同一 id 替换已保存的脚本内容，保留启用状态和导入地址。
+/// 不在这里执行新脚本：当前音源需要重启或重新切换后才会加载新代码。
+#[tauri::command]
+pub fn update_api(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    id: String,
+    code: String,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    let mut entries = load_entries(&app);
+    let index = entries
+        .iter()
+        .position(|item| item.id == id)
+        .ok_or_else(|| "音源不存在".to_string())?;
+    let old = entries[index].clone();
+    let meta = parse_script_meta(&code);
+    let field = |key: &str| -> String {
+        meta.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let name = {
+        let value = field("name");
+        if value.is_empty() {
+            old.name.clone()
+        } else {
+            value
+        }
+    };
+    let updated = SourceEntry {
+        id: old.id.clone(),
+        name,
+        version: field("version"),
+        author: field("author"),
+        description: field("description"),
+        homepage: field("homepage"),
+        connect: meta
+            .get("connect")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        code_hash: meta
+            .get("codeHash")
+            .and_then(Value::as_str)
+            .unwrap_or(&code_hash(&code))
+            .to_string(),
+        source_url: old.source_url.clone(),
+        code: code.trim().to_string(),
+        enabled: old.enabled,
+    };
+    entries[index] = updated.clone();
+    save_entries(&app, &entries)?;
+    Ok(json!({
+        "apiInfo": entry_meta(&updated),
         "apiList": api_list(&app),
     }))
 }
@@ -1053,6 +1150,24 @@ mod tests {
         assert!(connect_allowed("api.kuwo.cn", &rules));
         assert!(connect_allowed("kuwo.cn", &rules));
         assert!(!connect_allowed("kuwo.cn.evil.com", &rules));
+    }
+
+    #[test]
+    fn source_url_only_accepts_http() {
+        assert_eq!(
+            normalize_source_url(Some(" https://a.com/source.js ".to_string())),
+            "https://a.com/source.js"
+        );
+        assert_eq!(
+            normalize_source_url(Some("http://a.com/source.js".to_string())),
+            "http://a.com/source.js"
+        );
+        assert_eq!(normalize_source_url(Some("ftp://a.com/x".to_string())), "");
+        assert_eq!(normalize_source_url(None), "");
+        assert_eq!(
+            normalize_source_url(Some(format!("https://a.com/{}", "x".repeat(1100)))),
+            ""
+        );
     }
 
     #[test]

@@ -188,6 +188,43 @@ export function normalizeMusicUrl(value) {
   return { url: '', quality: '' }
 }
 
+// 把网络/接口的原始英文错误归类成简短中文，完整信息仍由调用方决定是否写日志
+export function friendlyError(value, fallback = '操作失败') {
+  let text = String(value ?? '').trim().replace(/^error:\s*/i, '')
+  if (!text) return fallback
+  if (/enotfound|nodename nor servname|name or service not known|temporary failure in name resolution|failed to lookup|dns/i.test(text)) {
+    return '网络连接失败，请检查网络或域名'
+  }
+  if (/econnrefused|connection refused|连接被拒绝/i.test(text)) {
+    return '连接被拒绝，服务可能未启动'
+  }
+  if (/certificate|ssl|tls|handshake/i.test(text)) {
+    return '安全连接失败，请检查网络环境'
+  }
+  if (/timed?\s*out|timeout|超时/i.test(text)) {
+    return '请求超时，请稍后重试'
+  }
+  const status = text.match(/HTTP\s*(?:status|code)?\s*[:：]?\s*(\d{3})/i)
+  if (status) {
+    const code = status[1]
+    if (code === '401' || code === '403') return `访问被拒绝（HTTP ${code}），可能需要登录或地址已失效`
+    if (code === '404') return '资源不存在（HTTP 404）'
+    if (code === '429') return '请求过于频繁（HTTP 429），请稍后重试'
+    if (code.startsWith('5')) return `服务暂时不可用（HTTP ${code}）`
+    return `请求失败（HTTP ${code}）`
+  }
+  if (/error sending request|failed to fetch|networkerror|network error|network request failed|fetch failed/i.test(text)) {
+    return '网络连接失败，请检查网络设置'
+  }
+  if (/invalid url|relative url|builder error|url invalid/i.test(text)) {
+    return '地址无效，请检查后重试'
+  }
+  if (/error decoding response body|invalid json|json error/i.test(text)) {
+    return '数据解析失败，服务返回的内容无法识别'
+  }
+  return text.length > 160 ? `${text.slice(0, 160)}…` : text
+}
+
 export function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
   const m = Math.floor(seconds / 60)

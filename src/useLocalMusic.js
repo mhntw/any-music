@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
-import { mergeLocalTracks, saveJson } from './utils'
+import { friendlyError, mergeLocalTracks, saveJson } from './utils'
 
 const LOCAL_KEY = 'any-music-local-tracks'
 
@@ -39,7 +39,7 @@ export function useLocalMusic(onError) {
       localTracks.value = mergeLocalTracks(localTracks.value, loaded)
       saveLocalTracks()
     } catch (e) {
-      onError?.('导入本地音乐失败：' + String(e))
+      onError?.('导入本地音乐失败：' + friendlyError(e))
     }
   }
 

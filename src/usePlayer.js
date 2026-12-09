@@ -16,6 +16,7 @@ import {
   nextIndexAfterRemove,
   nextQueueIndex,
   nextSequentialIndex,
+  friendlyError,
   normalizeMusicUrl,
   normalizeStoredTrack,
   pickQuality,
@@ -55,7 +56,7 @@ export function usePlayer(options = {}) {
   const duration = ref(0)
   const extras = ref({})
   const resolvedUrls = ref({})
-  // 记录走 B 站兜底播放的歌曲，播放条上明示来源和原视频标题
+  // 记录走 B站兜底播放的歌曲，播放条上明示来源和原视频标题
   const biliFallbackInfo = ref({})
   // 记录每首歌实际解析出的播放来源（音源/酷我/B站/本地）
   const playSourceInfo = ref({})
@@ -168,9 +169,9 @@ export function usePlayer(options = {}) {
   const SOURCE_BREAK_AFTER = 3
   // 梯度退避，封顶 6 小时；每次冷却结束只放行一次半开试探
   const SOURCE_BREAK_STEPS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000]
-  // 音源独立超时：超时即放弃并切 B 站，不再拖到整体预算耗尽
+  // 音源独立超时：超时即放弃并切 B站，不再拖到整体预算耗尽
   const SOURCE_TIMEOUT = 3500
-  // B 站兜底整体预算：断网时避免在搜索上白等
+  // B站兜底整体预算：断网时避免在搜索上白等
   const BILI_FALLBACK_TIMEOUT = 7000
   let sourceFailStreak = 0
   let sourceBreakLevel = 0
@@ -251,7 +252,7 @@ export function usePlayer(options = {}) {
   // 同域 https 通常可用，探测通过就替换，失败仍保留原地址交给播放器判断。
   async function preferHttps(url) {
     if (!/^http:\/\//i.test(url || '')) return url
-    // 本地代理（B 站音频）没有 https，跳过探测
+    // 本地代理（B站音频）没有 https，跳过探测
     if (/^http:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(url)) return url
     const secure = url.replace(/^http:\/\//i, 'https://')
     try {
@@ -284,13 +285,13 @@ export function usePlayer(options = {}) {
       await invoke('allow_local_file', { path: track.path })
       return { url: convertFileSrc(track.path), via: '本地文件', quality: '本地' }
     }
-    // B 站是内置平台，不走自定义音源；解析结果同样走缓存，避免重复请求
+    // B站是内置平台，不走自定义音源；解析结果同样走缓存，避免重复请求
     if (track?.source === 'bili') {
       const cached = getResolvedEntry(track)
       if (!force && cached) return { url: cached.url, via: cached.via || 'B站（缓存）', quality: 'B站音频' }
-      if (probeSkipped(track, 'bili')) throw new Error('B 站音频暂时不可用，请稍后重试')
+      if (probeSkipped(track, 'bili')) throw new Error('B站音频暂时不可用，请稍后重试')
       const url = await invoke('resolve_bili_url', { bvid: track.songmid, name: track.name || '' })
-      if (!(await urlPlayable(track, 'bili', url))) throw new Error('B 站音频无法播放，请稍后重试')
+      if (!(await urlPlayable(track, 'bili', url))) throw new Error('B站音频无法播放，请稍后重试')
       setResolvedUrl(track, url, 'B站')
       return { url, via: 'B站', quality: 'B站音频' }
     }
@@ -376,7 +377,7 @@ export function usePlayer(options = {}) {
       }
     }
 
-    // 全部拿不到时最后切 B 站。音源服务器不可达不代表本机断网，仍值得试一次；
+    // 全部拿不到时最后切 B站。音源服务器不可达不代表本机断网，仍值得试一次；
     // 整体加预算，断网时也不会在搜索上白等太久
     const errors = [directError, sourceError].filter(Boolean).join(' ')
     let bili = null
@@ -393,13 +394,13 @@ export function usePlayer(options = {}) {
     }
     if (bili) return bili
     const platform = isKw ? '酷我' : '音源'
-    throw new Error(`${platform}无法播放，${errors || '未返回可用地址'}，B 站也未匹配到可播放内容`)
+    throw new Error(`${platform}无法播放，${errors || '未返回可用地址'}，B站也未匹配到可播放内容`)
   }
 
-  // B 站搜索有频率风控，匹配过程中同一关键词短期复用结果
+  // B站搜索有频率风控，匹配过程中同一关键词短期复用结果
   const biliFallbackCache = createTtlCache(10 * 60 * 1000, 30)
 
-  // 按歌曲时长选择 B 站搜索区间：1=0-10 分钟，2=10-30，3=30-60，4=60 以上
+  // 按歌曲时长选择 B站搜索区间：1=0-10 分钟，2=10-30，3=30-60，4=60 以上
   function biliDurationParam(interval) {
     const seconds = intervalSeconds(interval)
     if (!seconds) return null
@@ -419,7 +420,7 @@ export function usePlayer(options = {}) {
     return items
   }
 
-  // 酷我/音源都解析不到时，按「歌名 + 时长」在 B 站找同一首歌，时长差越小越优先
+  // 酷我/音源都解析不到时，按「歌名 + 时长」在 B站找同一首歌，时长差越小越优先
   async function findBiliFallback(track) {
     const name = songNameVariants(track?.name, track?.singer)[0] || cleanMatchName(track?.name)
     if (!normalizeMatchText(name)) return null
@@ -454,7 +455,7 @@ export function usePlayer(options = {}) {
     return unique.length ? unique : null
   }
 
-  // 没匹配到的结果也缓存，避免重试、切歌时反复请求 B 站搜索
+  // 没匹配到的结果也缓存，避免重试、切歌时反复请求 B站搜索
   const biliFallbackMiss = createTtlCache(10 * 60 * 1000, 50)
   function biliFallbackKey(track) {
     return `${normalizeMatchText(track?.name)}|${intervalSeconds(track?.interval)}|${normalizeMatchText(track?.singer)}`
@@ -465,7 +466,7 @@ export function usePlayer(options = {}) {
     if (biliFallbackInfo.value[key]) delete biliFallbackInfo.value[key]
   }
 
-  // 所有平台都失败时的最后兜底：切到 B 站播放，封面/歌词仍沿用酷我结果
+  // 所有平台都失败时的最后兜底：切到 B站播放，封面/歌词仍沿用酷我结果
   // cancelled 用于兜底超时后阻止后台请求继续写入状态
   async function tryBiliFallback(track, cancelled = () => false) {
     if (!track || track.source === 'bili') return null
@@ -495,7 +496,7 @@ export function usePlayer(options = {}) {
             void invoke('debug_log', {
               text: `BILI_FALLBACK hit ${track.name} - ${track.singer} len=${track.interval || '<none>'} -> ${match.songmid} ${match.name} len=${match.interval}`,
             })
-            sourceResult.value = `已自动切换到 B 站：${match.name} · ${match.singer}（${match.interval}）`
+            sourceResult.value = `已自动切换到 B站：${match.name} · ${match.singer}（${match.interval}）`
             return { url, via: `B站备用源：${match.name}`, quality: 'B站音频' }
           } catch (_) {}
         }
@@ -526,7 +527,7 @@ export function usePlayer(options = {}) {
       resolvingTrack.value = null
       // 图标可能已按点击意图先切成暂停，解析失败时恢复
       isPlaying.value = false
-      error.value = '无法解析播放地址：' + String(e)
+      error.value = '无法解析播放地址：' + friendlyError(e)
       sourceResult.value = error.value
       return
     }
@@ -543,7 +544,7 @@ export function usePlayer(options = {}) {
       text: `PLAY ${track.name} via=${resolved.via} scheme=${scheme}`,
     })
     const url = resolved.url
-    // 解析成功，清掉“正在解析”提示；B 站兜底等具体信息保留
+    // 解析成功，清掉“正在解析”提示；B站兜底等具体信息保留
     if (sourceResult.value === '正在解析播放地址…') sourceResult.value = ''
     // 上次进度只恢复到原来那首歌，避免串到新点击的歌曲
     const keepRestore = keepRestoreFor(track)
@@ -649,7 +650,7 @@ export function usePlayer(options = {}) {
       void audio.value.play().catch(e => {
         if (seq !== playSeq || e?.name === 'AbortError') return
         isPlaying.value = false
-        error.value = '无法播放：' + String(e)
+        error.value = '无法播放：' + friendlyError(e)
       })
     }
   }
@@ -683,7 +684,7 @@ export function usePlayer(options = {}) {
       if (!audio.value) return
       audio.value.currentTime = 0
       void audio.value.play().catch(e => {
-        if (e?.name !== 'AbortError') error.value = '无法播放：' + String(e)
+        if (e?.name !== 'AbortError') error.value = '无法播放：' + friendlyError(e)
       })
       return
     }
@@ -759,7 +760,7 @@ export function usePlayer(options = {}) {
       const seq = ++playSeq
       void audio.value.play().catch(e => {
         if (seq !== playSeq || e?.name === 'AbortError') return
-        error.value = '无法播放：' + String(e)
+        error.value = '无法播放：' + friendlyError(e)
       })
       return
     }

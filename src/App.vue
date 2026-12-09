@@ -5,9 +5,9 @@ import { ask } from '@tauri-apps/plugin-dialog'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import Sortable from 'sortablejs'
-import { normalizeMatchText, pickFallbackTrack, searchSuggestionScore, splitSingers } from './match'
-import { formatTime, normalizeMusicUrl, pickQuality, saveJson } from './utils'
-// 常见歌曲/歌手库：OpenKG 网易云音乐知识图谱（CC-BY）+ 经典歌曲补充
+import { cleanMatchName, normalizeMatchText, pickFallbackTrack, searchSuggestionScore, splitSingers } from './match'
+import { formatTime, friendlyError, normalizeMusicUrl, pickQuality, saveJson } from './utils'
+// 常见歌曲/歌手库：100 位华语经典歌手的热门曲
 import commonMusic from './assets/common-music.json'
 import { useLocalMusic } from './useLocalMusic'
 import { usePlayer } from './usePlayer'
@@ -59,14 +59,20 @@ const displayError = computed(() => {
   const text = error.value
   if (!text) return ''
   if (/is not valid JSON/i.test(text)) {
-    return `${text}（音源接口返回了非 JSON 内容，可能被限流或已失效）`
+    return `${text}（音源返回的内容无法识别，可能被限流或已失效）`
   }
   return text
 })
 const sourceInfo = ref(null)
 const sourceResult = ref('')
-const testingSource = ref(false)
 const apiList = ref([])
+// 在线导入音源的可更新状态：{ id, name, version }
+const sourceUpdates = ref([])
+const updatingSourceId = ref('')
+const checkingSourceUpdates = ref(false)
+const pendingSourceUpdates = new Map()
+const SOURCE_UPDATE_CHECK_AT = 'any-music-source-update-at'
+let sourceUpdateChecking = false
 const activeId = ref(null)
 const lyricFull = ref(false)
 const queueOpen = ref(false)
@@ -149,7 +155,7 @@ let storageWarnAt = 0
 function onStorageWriteFailed() {
   if (Date.now() - storageWarnAt < 15000) return
   storageWarnAt = Date.now()
-  error.value = '本地数据保存失败：存储空间可能已满，请清理下载记录或历史'
+  error.value = '本地数据保存失败：存储空间可能已满，请清理下载记录、搜索历史或播放记录'
 }
 // 音量调节：滑杆、静音按钮和 ↑/↓ 共用，调到非零时自动取消静音
 function setVolume(value) {
@@ -312,7 +318,7 @@ async function saveSyncConfig() {
     syncModalOpen.value = false
     syncStatus.value = '已保存'
   } catch (e) {
-    syncStatus.value = '保存失败：' + String(e)
+    syncStatus.value = '保存失败：' + friendlyError(e)
   }
 }
 async function testSync() {
@@ -328,7 +334,7 @@ async function testSync() {
       password: draft.password,
     })
   } catch (e) {
-    syncStatus.value = '连接失败：' + String(e)
+    syncStatus.value = '连接失败：' + friendlyError(e)
   } finally {
     syncing.value = false
   }
@@ -363,7 +369,7 @@ async function backupToCloud() {
     })
     syncStatus.value = `上传成功（${new Date().toLocaleString()}）${file ? `：${file}` : ''}`
   } catch (e) {
-    syncStatus.value = '上传失败：' + String(e)
+    syncStatus.value = '上传失败：' + friendlyError(e)
   } finally {
     syncing.value = false
   }
@@ -409,7 +415,7 @@ async function restoreFromCloud() {
     syncStatus.value = '恢复成功，正在重新载入…'
     location.reload()
   } catch (e) {
-    syncStatus.value = '恢复失败：' + String(e)
+    syncStatus.value = '恢复失败：' + friendlyError(e)
     syncing.value = false
   }
 }
@@ -543,7 +549,7 @@ async function openUpdateUrl() {
     await invoke('open_external_url', { url })
     updateAlert.value = null
   } catch (e) {
-    error.value = String(e)
+    error.value = '打开链接失败：' + friendlyError(e)
   }
 }
 
@@ -616,7 +622,7 @@ const {
 function revealDownload(item) {
   if (item.status !== 'done' || !item.path) return
   invoke('reveal_path', { path: item.path }).catch(e => {
-    error.value = String(e)
+    error.value = '打开文件位置失败：' + friendlyError(e)
   })
 }
 
@@ -715,15 +721,26 @@ const searchSuggestions = computed(() => {
   ]
   const seen = new Set()
   const matches = []
+  let exact = false
   for (const item of pool) {
     const text = String(item || '').trim()
-    const key = normalizeMatchText(text)
-    if (!key || key === query || seen.has(key)) continue
-    const score = searchSuggestionScore(text, query)
+    // 只联想主歌名：去掉 (Live)、(伴奏)、cover 等版本后缀，
+    // 否则输入完整歌名后会出现整屏同歌不同版本
+    const base = cleanMatchName(text) || text
+    const key = normalizeMatchText(base)
+    if (!key) continue
+    if (key === query) {
+      exact = true
+      continue
+    }
+    if (seen.has(key)) continue
+    const score = searchSuggestionScore(base, query)
     if (!Number.isFinite(score)) continue
     seen.add(key)
-    matches.push({ text, score })
+    matches.push({ text: base, score })
   }
+  // 已经输入完整歌名，不再列同名版本，直接让用户搜索
+  if (exact) return []
   // 稳定排序：同分时保留本地、热门、历史的原有先后
   matches.sort((a, b) => a.score - b.score)
   return matches.slice(0, SUGGEST_LIMIT).map(item => item.text)
@@ -1089,11 +1106,11 @@ onBeforeUnmount(() => {
 
 async function waitForSource(meta) {
   sourceInfo.value = { ...meta }
-  sourceResult.value = '音源已加载，等待初始化…'
+  sourceResult.value = '音源正在加载…'
   for (let i = 0; i < 60; i++) {
     const initError = await invoke('get_source_error')
     if (initError) {
-      sourceResult.value = '音源初始化失败：' + initError
+      sourceResult.value = '音源加载失败：' + initError
       return false
     }
     const inited = await invoke('get_source_info')
@@ -1135,8 +1152,10 @@ onMounted(async () => {
     // 音源可能在界面就绪前就发出了更新提示，启动后补取一次
     const pendingAlert = await invoke('get_update_alert').catch(() => null)
     if (pendingAlert) showSourceUpdateAlert(pendingAlert)
+    // 静默检查在线音源更新，结果只显示为列表里的“可更新”标识
+    setTimeout(() => { void checkSourceUpdates() }, 4000)
   } catch (e) {
-    sourceResult.value = '恢复音源失败：' + String(e)
+    sourceResult.value = '恢复音源失败：' + friendlyError(e)
   }
 })
 
@@ -1153,7 +1172,7 @@ async function activateApi(id) {
     // 切换并初始化成功后自动测试一次解析，让用户立刻看到新音源是否可用
     if (ready) await testSource()
   } catch (e) {
-    sourceResult.value = '切换音源失败：' + String(e)
+    sourceResult.value = '切换音源失败：' + friendlyError(e)
   }
 }
 
@@ -1185,17 +1204,96 @@ async function importOnline() {
       `访问域名：${scope}`,
       `脚本哈希：${hash}${changed ? '（同名音源内容已变化）' : ''}`,
       '',
-      '导入后该音源脚本将在隐藏沙箱中执行，并按上述范围发起网络请求。确认继续？',
+      '导入后该音源脚本会在隔离环境中运行，并按上面列出的域名联网。确认继续？',
     ]
     if (!(await ask(lines.join('\n'), { title: '确认导入音源', kind: 'info' }))) return
-    const result = await invoke('import_api', { code, name })
+    const result = await invoke('import_api', { code, name, sourceUrl: url })
     apiList.value = result.apiList
     onlineUrl.value = ''
     await activateApi(result.apiInfo.id)
   } catch (e) {
-    sourceResult.value = '在线导入失败：' + String(e)
+    sourceResult.value = '在线导入失败：' + friendlyError(e)
   } finally {
     importingOnline.value = false
+  }
+}
+
+// 自动检查在线导入的音源是否有新脚本；不弹窗，只在音源名称后显示“可更新”
+async function checkSourceUpdates(force = false) {
+  if (sourceUpdateChecking) return
+  const targets = apiList.value.filter(item => item.sourceUrl)
+  if (!targets.length) return
+  if (!force) {
+    try {
+      const last = Number(localStorage.getItem(SOURCE_UPDATE_CHECK_AT) || 0)
+      if (Date.now() - last < 12 * 60 * 60 * 1000) return
+    } catch (_) {}
+  }
+  sourceUpdateChecking = true
+  checkingSourceUpdates.value = true
+  const updates = []
+  let checked = false
+  try {
+    for (const item of targets) {
+      try {
+        const code = await invoke('fetch_source', { url: item.sourceUrl })
+        const meta = await invoke('inspect_source', { code })
+        const hash = String(meta?.codeHash || '')
+        checked = true
+        if (!hash || hash === item.codeHash) continue
+        pendingSourceUpdates.set(item.id, { code })
+        updates.push({ id: item.id, name: meta?.name || item.name, version: meta?.version || '' })
+      } catch (_) {
+        // 单个音源检查失败不影响其他音源，下次启动再试
+      }
+    }
+  } finally {
+    sourceUpdates.value = updates
+    // 全部请求都失败时不记录时间，避免离线一次后 12 小时内不再检查
+    if (checked) {
+      try {
+        localStorage.setItem(SOURCE_UPDATE_CHECK_AT, String(Date.now()))
+      } catch (_) {}
+    }
+    sourceUpdateChecking = false
+    checkingSourceUpdates.value = false
+  }
+}
+
+// 手动检查：忽略 12 小时间隔，仅对保存了在线地址的音源生效
+async function checkSourceUpdatesManually() {
+  if (checkingSourceUpdates.value) return
+  const targets = apiList.value.filter(item => item.sourceUrl)
+  if (!targets.length) {
+    sourceResult.value = '当前音源没有保存导入地址，无法检查更新'
+    return
+  }
+  sourceResult.value = '正在检查音源更新…'
+  await checkSourceUpdates(true)
+  sourceResult.value = sourceUpdates.value.length
+    ? `发现 ${sourceUpdates.value.length} 个音源可更新`
+    : '检查完成，暂未发现更新'
+}
+
+// 点击“可更新”后只替换已保存的脚本；不在这里执行新脚本
+async function applySourceUpdate(id) {
+  const pending = pendingSourceUpdates.get(id)
+  if (!pending || updatingSourceId.value) return
+  updatingSourceId.value = id
+  try {
+    const result = await invoke('update_api', { id, code: pending.code })
+    apiList.value = result.apiList
+    pendingSourceUpdates.delete(id)
+    sourceUpdates.value = sourceUpdates.value.filter(item => item.id !== id)
+    const name = result.apiInfo?.name || '音源'
+    const version = result.apiInfo?.version ? ` v${result.apiInfo.version}` : ''
+    sourceResult.value = id === activeId.value
+      ? `音源「${name}」已更新${version}，重启或重新切换音源后生效`
+      : `音源「${name}」已更新${version}`
+  } catch (e) {
+    sourceResult.value = '更新音源失败：' + friendlyError(e)
+  } finally {
+    updatingSourceId.value = ''
   }
 }
 
@@ -1220,6 +1318,8 @@ function requestRemoveApi(id) {
 async function removeApi(id) {
   try {
     apiList.value = await invoke('remove_api', { ids: [id] })
+    pendingSourceUpdates.delete(id)
+    sourceUpdates.value = sourceUpdates.value.filter(item => item.id !== id)
     if (activeId.value === id) {
       activeId.value = null
       sourceInfo.value = null
@@ -1228,13 +1328,13 @@ async function removeApi(id) {
       biliFallbackInfo.value = {}
     }
   } catch (e) {
-    error.value = '删除音源失败：' + String(e)
+    error.value = '删除音源失败：' + friendlyError(e)
   }
 }
 
 const sourceStatusLabel = computed(() => {
   if (!activeId.value) return ''
-  return sourceInfo.value ? '已启用' : '初始化中'
+  return sourceInfo.value ? '已启用' : '加载中'
 })
 
 // 音源测试请求序号：快速切换音源时只显示最后一次测试结果
@@ -1242,23 +1342,8 @@ let sourceTestSeq = 0
 async function testSource() {
   const seq = ++sourceTestSeq
   const track = current.value || displayTrack.value
-  if (!track) {
-    testingSource.value = false
-    sourceResult.value = '请先搜索并播放一首歌'
-    return
-  }
-  // 本地/B 站歌曲不经过第三方音源，测了也不能说明音源是否可用
-  if (!['kw', 'wy'].includes(track.source)) {
-    testingSource.value = false
-    sourceResult.value = '当前歌曲不是酷我/网易云来源，播放一首普通歌曲后再测试'
-    return
-  }
-  if (!sourceInfo.value) {
-    testingSource.value = false
-    sourceResult.value = '请先选择并启用音源'
-    return
-  }
-  testingSource.value = true
+  // 切换音源时自动测试；没有可测的歌曲就静默跳过，不打扰用户
+  if (!track || !['kw', 'wy'].includes(track.source) || !sourceInfo.value) return
   sourceResult.value = '正在测试音源解析…'
   let timer
   try {
@@ -1277,13 +1362,15 @@ async function testSource() {
     if (result?.error) throw new Error(String(result.error))
     const parsed = normalizeMusicUrl(result?.data ?? result)
     if (!parsed.url) throw new Error('音源未返回播放地址')
-    sourceResult.value = `音源解析成功：${parsed.quality || quality} ${parsed.url}`
+    // 和播放共用同一套地址归一化，避免测试成功但实际播放被拦截
+    await invoke('resolve_audio_url', { url: parsed.url })
+    const label = parsed.quality || quality
+    sourceResult.value = label ? `音源解析成功（${label}）` : '音源解析成功'
   } catch (e) {
     if (seq !== sourceTestSeq) return
-    sourceResult.value = '音源解析失败：' + String(e)
+    sourceResult.value = '音源解析失败：' + friendlyError(e)
   } finally {
     clearTimeout(timer)
-    if (seq === sourceTestSeq) testingSource.value = false
   }
 }
 </script>
@@ -1296,24 +1383,28 @@ async function testSource() {
         <g id="icon-note" fill="currentColor">
           <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
         </g>
-        <g id="icon-home" fill="currentColor">
-          <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z" />
+        <g id="icon-home" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M16 8l-2.2 5.8L8 16l2.2-5.8z" />
         </g>
-        <g id="icon-heart" fill="currentColor">
-          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+        <g id="icon-heart" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
         </g>
-        <g id="icon-clock" fill="currentColor">
-          <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.2.8-1.3-4.5-2.7V7z" />
+        <g id="icon-clock" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3.5 2" />
         </g>
-        <g id="icon-folder" fill="currentColor">
-          <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z" />
+        <g id="icon-folder" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
         </g>
-        <g id="icon-download" fill="currentColor">
-          <path d="M11 3h2v9.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4L11 12.2V3zM5 19h14v2H5z" />
+        <g id="icon-download" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <path d="M7 10l5 5 5-5" />
+          <path d="M12 15V3" />
         </g>
-        <g id="icon-setting" fill="currentColor">
-          <path d="M248.61,314.89a94.65,94.65,0,1,1,94.65-94.65A94.76,94.76,0,0,1,248.61,314.89Zm0-149.53a54.88,54.88,0,1,0,54.88,54.88A54.94,54.94,0,0,0,248.61,165.36Z" />
-          <path d="M492.33,201.89l-106-183.54A36.8,36.8,0,0,0,354.58,0H142.65a36.81,36.81,0,0,0-31.79,18.35L4.9,201.89a36.81,36.81,0,0,0,0,36.7l106,183.54a36.81,36.81,0,0,0,31.78,18.35H354.58a36.8,36.8,0,0,0,31.78-18.35l106-183.54A36.81,36.81,0,0,0,492.33,201.89ZM146.73,396.7,44.85,220.24,146.73,43.77H350.5L452.38,220.24,350.5,396.7Z" />
+        <g id="icon-setting" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </g>
         <g id="icon-volume" fill="currentColor">
           <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
@@ -1344,11 +1435,8 @@ async function testSource() {
           <path d="M19.2 4.5v15" />
           <path d="M4.5 4.6v14.8L16.8 12 4.5 4.6z" />
         </g>
-        <g id="icon-heart-outline" fill="currentColor">
-          <path d="M16.5,3c-1.74,0-3.41,0.81-4.5,2.09C10.91,3.81,9.24,3,7.5,3C4.42,3,2,5.42,2,8.5c0,3.78,3.4,6.86,8.55,11.54L12,21.35l1.45-1.32C18.6,15.36,22,12.28,22,8.5C22,5.42,19.58,3,16.5,3z M12.1,18.55l-0.1,0.1l-0.1-0.1C7.14,14.24,4,11.39,4,8.5C4,6.5,5.5,5,7.5,5c1.54,0,3.04,0.99,3.57,2.36h1.87C13.46,5.99,14.96,5,16.5,5c2,0,3.5,1.5,3.5,3.5C20,11.39,16.86,14.24,12.1,18.55z" />
-        </g>
-        <g id="icon-heart-solid" fill="currentColor">
-          <path d="M12,21.35l-1.45-1.32C5.4,15.36,2,12.28,2,8.5C2,5.42,4.42,3,7.5,3c1.74,0,3.41,0.81,4.5,2.09C13.09,3.81,14.76,3,16.5,3C19.58,3,22,5.42,22,8.5c0,3.78-3.4,6.86-8.55,11.54L12,21.35z" />
+        <g id="icon-heart-solid" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
         </g>
         <g id="icon-check-true" fill="currentColor">
           <path d="M400 480H48c-26.51 0-48-21.49-48-48V80c0-26.51 21.49-48 48-48h352c26.51 0 48 21.49 48 48v352c0 26.51-21.49 48-48 48zm-204.686-98.059l184-184c6.248-6.248 6.248-16.379 0-22.627l-22.627-22.627c-6.248-6.248-16.379-6.249-22.628 0L184 302.745l-70.059-70.059c-6.248-6.248-16.379-6.248-22.628 0l-22.627 22.627c-6.248 6.248-6.248 16.379 0 22.627l104 104c6.249 6.25 16.379 6.25 22.628.001z" />
@@ -1430,11 +1518,10 @@ async function testSource() {
         <button
           type="button"
           class="toolbar-icon"
-          title="设置"
           aria-label="设置"
           @click="activeNav = 'setting'"
         >
-          <svg class="icon" viewBox="0 0 493.23 436.47" aria-hidden="true"><use href="#icon-setting" /></svg>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-setting" /></svg>
         </button>
       </header>
 
@@ -1442,7 +1529,14 @@ async function testSource() {
         <template v-if="activeNav === 'search'">
           <div v-if="!searched" class="blank-view">
             <div class="guess-title">{{ guessing ? '正在挑选…' : '猜你喜欢' }}</div>
-            <button class="guess-card" :class="{ 'is-active': inGuessQueue }" type="button" :disabled="guessing" @click="onGuessClick">
+            <button
+              class="guess-card"
+              :class="{ 'is-active': inGuessQueue }"
+              type="button"
+              :disabled="guessing"
+              :aria-label="inGuessQueue ? '正在播放猜你喜欢' : '播放猜你喜欢'"
+              @click="onGuessClick"
+            >
               <span class="guess-covers" aria-hidden="true">
                 <span v-for="(fallback, index) in FALLBACK_COVERS" :key="index" class="guess-tile">
                   <img class="guess-fallback" :src="fallback" alt="" />
@@ -1466,22 +1560,20 @@ async function testSource() {
                   v-for="word in hotWords"
                   :key="'hot-' + word"
                   class="history-chip"
-                  :title="word"
                   @click="pickSearchHistory(word)"
                 >{{ word }}</dd>
               </dl>
               <dl v-if="searchHistory.length" class="blank-group">
                 <dt class="blank-title">
                   <span>历史搜索</span>
-                  <span class="history-clear" aria-label="清空历史搜索" @click="clearSearchHistory">
+                  <button type="button" class="history-clear" aria-label="清空历史搜索" @click="clearSearchHistory">
                     <svg viewBox="0 0 512 512" aria-hidden="true"><use href="#icon-eraser" /></svg>
-                  </span>
+                  </button>
                 </dt>
                 <dd
                   v-for="(word, index) in searchHistory"
                   :key="index + word"
                   class="history-chip"
-                  :title="word"
                   @click="pickSearchHistory(word)"
                 >{{ word }}</dd>
               </dl>
@@ -1491,10 +1583,11 @@ async function testSource() {
           <div v-else-if="!tracks.length && !loading && !error" class="empty">
             <div class="empty-icon">♪</div>
             <h2>没有找到相关歌曲</h2>
+            <p>换个关键词试试，或检查音源是否可用。</p>
           </div>
           <div v-else class="song-list">
             <div class="temp-toolbar">
-              <span>共 {{ tracks.length }} 首<span v-if="platformLabel" class="search-source">· 来源 {{ platformLabel }}</span></span>
+              <span>共 {{ tracks.length }} 首<span v-if="platformLabel" class="search-source">· 结果来自 {{ platformLabel }}</span></span>
               <div class="temp-actions">
                 <button type="button" class="lx-btn" @click="play(0, tracks)">播放全部</button>
               </div>
@@ -1510,9 +1603,9 @@ async function testSource() {
             />
             <div class="search-pager">
               <div class="pager-actions">
-                <button type="button" class="lx-btn" :disabled="searchPage === 0 || loadingMore" @click="gotoPage(searchPage - 1)">上一页</button>
+                <button type="button" class="lx-text-btn" :disabled="searchPage === 0 || loadingMore" @click="gotoPage(searchPage - 1)">上一页</button>
                 <span class="pager-page">第 {{ searchPage + 1 }} 页</span>
-                <button type="button" class="lx-btn" :disabled="!hasMore || loadingMore" @click="gotoPage(searchPage + 1)">下一页</button>
+                <button type="button" class="lx-text-btn" :disabled="!hasMore || loadingMore" @click="gotoPage(searchPage + 1)">下一页</button>
               </div>
             </div>
           </div>
@@ -1526,12 +1619,12 @@ async function testSource() {
                   <span>共 {{ tempList.length }} 首</span>
                   <div class="temp-actions">
                     <button type="button" class="lx-btn" @click="play(0, tempList)">播放全部</button>
-                    <button type="button" class="lx-btn" @click="clearTempList">清空</button>
+                    <button type="button" class="lx-text-btn temp-clear" @click="clearTempList">清空记录</button>
                   </div>
                 </div>
                 <div v-if="!tempList.length" class="empty">
                   <div class="empty-icon">♪</div>
-                  <h2>还没有播放记录</h2>
+                  <h2>暂无播放记录</h2>
                   <p>播放过的歌曲会记录在这里。</p>
                 </div>
                 <div v-else class="song-list">
@@ -1555,7 +1648,7 @@ async function testSource() {
                 </div>
                 <div v-if="!favorites.length" class="empty">
                   <div class="empty-icon">♡</div>
-                  <h2>还没有喜欢的歌曲</h2>
+                  <h2>暂无喜欢的歌曲</h2>
                   <p>在歌曲上右键选择「喜欢」，歌曲会保存在本机。</p>
                 </div>
                 <div v-else class="song-list">
@@ -1576,12 +1669,12 @@ async function testSource() {
                   <div class="temp-actions">
                     <button type="button" class="lx-btn" @click="importLocalMusic">导入本地音乐</button>
                     <button v-if="localTracks.length" type="button" class="lx-btn" @click="play(0, localTracks)">播放全部</button>
-                    <button v-if="localTracks.length" type="button" class="lx-btn" @click="clearLocalTracks">清空</button>
+                    <button v-if="localTracks.length" type="button" class="lx-text-btn temp-clear" @click="clearLocalTracks">清空列表</button>
                   </div>
                 </div>
                 <div v-if="!localTracks.length" class="empty">
                   <div class="empty-icon">♪</div>
-                  <h2>还没有本地音乐</h2>
+                  <h2>暂无本地音乐</h2>
                   <p>点上方「导入本地音乐」，选择一个或多个音频文件。</p>
                 </div>
                 <div v-else class="song-list">
@@ -1596,7 +1689,7 @@ async function testSource() {
               <template v-else-if="listTab === 'downloads'">
                 <div v-if="downloads.length" class="temp-toolbar">
                   <span>共 {{ downloads.length }} 个任务</span>
-                  <button type="button" class="lx-btn" @click="clearDownloads">清空列表</button>
+                  <button type="button" class="lx-text-btn temp-clear" @click="clearDownloads">清空记录</button>
                 </div>
                 <div v-if="!downloads.length" class="empty">
                   <div class="empty-icon">⇩</div>
@@ -1619,7 +1712,7 @@ async function testSource() {
                       <div class="download-bar">
                         <span :class="{ done: item.status === 'done', error: item.status === 'error' }" :style="{ width: `${item.status === 'done' ? 100 : item.progress || 0}%` }" />
                       </div>
-                      <span class="download-text" :class="{ error: item.status === 'error' }" :title="item.status === 'error' ? item.message : ''">{{ downloadStatusText(item) }}</span>
+                      <span class="download-text" :class="{ error: item.status === 'error' }">{{ downloadStatusText(item) }}</span>
                     </div>
                     <button
                       v-if="item.status === 'error' && item.source"
@@ -1639,13 +1732,19 @@ async function testSource() {
                       v-if="item.status === 'done' && item.path"
                       class="download-reveal"
                       type="button"
-                      title="打开文件位置"
+                      aria-label="打开文件位置"
                       @click.stop="revealDownload(item)"
                       @dblclick.stop
                     >
                       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-folder" /></svg>
                     </button>
-                    <button class="download-remove" type="button" title="删除任务" @click.stop="removeDownload(item.id)" @dblclick.stop>
+                    <button
+                      class="download-remove"
+                      type="button"
+                      aria-label="移除记录"
+                      @click.stop="removeDownload(item.id)"
+                      @dblclick.stop
+                    >
                       <svg class="icon" viewBox="0 0 212.982 212.982" aria-hidden="true"><use href="#icon-delete" /></svg>
                     </button>
                   </li>
@@ -1664,17 +1763,19 @@ async function testSource() {
           :source-status-label="sourceStatusLabel"
           :source-info="sourceInfo"
           :source-result="sourceResult"
-          :testing-source="testingSource"
+          :source-updates="sourceUpdates"
+          :updating-source-id="updatingSourceId"
+          :checking-source-updates="checkingSourceUpdates"
           v-model:online-url="onlineUrl"
           :importing-online="importingOnline"
           :settings="settings"
-          :current="displayTrack"
           :sync-status="syncStatus"
           :syncing="syncing"
           :activate-api="activateApi"
           :request-remove-api="requestRemoveApi"
           :import-online="importOnline"
-          :test-source="testSource"
+          :apply-source-update="applySourceUpdate"
+          :check-source-updates="checkSourceUpdatesManually"
           :update-setting="updateSetting"
           :sync-config-ready="syncConfigReady"
           :sync-url="syncUrl"
@@ -1695,7 +1796,6 @@ async function testSource() {
           step="10"
           :value="Math.round(progressPercent * 10)"
           aria-label="播放进度"
-          title="拖动调整播放进度"
           @input="onSeekInput"
         />
       </div>
@@ -1717,18 +1817,16 @@ async function testSource() {
           />
           <div v-else class="cover cover-btn placeholder" @click="lyricFull = true; queueOpen = false">♪</div>
           <div class="playing-info">
-            <div class="song-line" :title="`${displayTrack.name} · ${displayTrack.singer}`">
+            <div class="song-line">
             <span class="song-name">{{ displayTrack.name }}</span>
             <span v-if="displayTrack.singer" class="song-artist">{{ displayTrack.singer }}</span>
             <span
               v-if="currentFallbackInfo"
               class="source-hint"
-              :title="`B站来源：${currentFallbackInfo.title} · ${currentFallbackInfo.singer}（${currentFallbackInfo.interval}）`"
             >B站 · {{ currentFallbackInfo.title }}</span>
             <span
               v-else-if="currentSourceLabel"
               class="source-hint"
-              :title="`播放来源：${currentSourceLabel}`"
             >{{ currentSourceLabel }}</span>
           </div>
             <div v-if="resolvingTrack" class="bar-lyric resolving">正在解析播放地址…</div>
@@ -1743,11 +1841,10 @@ async function testSource() {
             :aria-label="isFavorite(displayTrack) ? '取消喜欢' : '喜欢'"
             @click="toggleFavorite(displayTrack)"
           >
-            <svg class="icon" viewBox="1.5 2.5 21 19" aria-hidden="true"><use :href="isFavorite(displayTrack) ? '#icon-heart-solid' : '#icon-heart-outline'" /></svg>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="isFavorite(displayTrack) ? '#icon-heart-solid' : '#icon-heart'" /></svg>
           </button>
           <button type="button" class="bar-btn" :aria-label="`播放模式：${playModeInfo.label}`" @click.stop="cyclePlayMode(); closeCtxMenu()">
             <svg class="icon" :viewBox="playModeInfo.box" aria-hidden="true"><use :href="playModeInfo.icon" /></svg>
-            <span class="tip">{{ playModeInfo.label }}</span>
           </button>
           <button
             type="button"
@@ -1757,7 +1854,6 @@ async function testSource() {
             @click.stop="queueOpen = !queueOpen; closeCtxMenu()"
           >
             <svg class="icon" viewBox="2 4 20 16" aria-hidden="true"><use href="#icon-queue" /></svg>
-            <span class="tip">播放队列</span>
           </button>
           <div class="volume">
             <button
@@ -1767,7 +1863,6 @@ async function testSource() {
               @click.stop="toggleMute"
             >
               <svg class="icon" viewBox="2.5 2.5 19 19" aria-hidden="true"><use :href="settings.muted || settings.volume === 0 ? '#icon-volume-mute' : '#icon-volume'" /></svg>
-              <span class="tip">{{ settings.muted ? '取消静音' : '静音' }}</span>
             </button>
             <input
               class="volume-range"
@@ -1784,15 +1879,12 @@ async function testSource() {
         <div class="controls">
           <button type="button" aria-label="上一首" @click="skip(-1)">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-prev-line" /></svg>
-            <span class="tip">上一首</span>
           </button>
           <button class="main-control" type="button" :aria-label="isPlaying ? '暂停' : '播放'" @click="togglePlay">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="isPlaying ? '#icon-pause-line' : '#icon-play-line'" /></svg>
-            <span class="tip">{{ isPlaying ? '暂停' : '播放' }}</span>
           </button>
           <button type="button" aria-label="下一首" @click="skip(1)">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-next-line" /></svg>
-            <span class="tip">下一首</span>
           </button>
         </div>
       </div>
@@ -1812,8 +1904,8 @@ async function testSource() {
         <div class="queue-head">
           <span>播放队列 · {{ playingList.length }} 首</span>
           <div class="queue-head-actions">
-            <button v-if="playingList.length" type="button" class="queue-clear" @click="clearQueue">清空</button>
-            <button type="button" class="queue-close" title="收起" aria-label="收起播放队列" @click="queueOpen = false">×</button>
+            <button v-if="playingList.length" type="button" class="lx-text-btn" @click="clearQueue">清空队列</button>
+            <button type="button" class="queue-close" aria-label="收起播放队列" @click="queueOpen = false">×</button>
           </div>
         </div>
         <ul v-if="playingList.length" ref="queueListEl" class="queue-list">
@@ -1837,7 +1929,7 @@ async function testSource() {
 
     <div v-if="lyricFull && currentLyric" class="lyric-stage" data-tauri-drag-region>
       <div class="lyric-stage-top">
-        <button type="button" class="lyric-stage-close" @click="lyricFull = false">收起</button>
+        <button type="button" class="lx-btn" @click="lyricFull = false">收起</button>
       </div>
       <div class="lyric-stage-main">
         <div class="disc" :class="{ spinning: isPlaying }">
@@ -1867,7 +1959,7 @@ async function testSource() {
       </div>
     </div>
 
-    <p v-if="error" class="error-toast" title="点击关闭" @click="error = ''">{{ displayError }}</p>
+    <p v-if="error" class="error-toast" @click="error = ''">{{ displayError }}</p>
 
     <dialog ref="updateDialogRef" class="lx-modal update-alert" @close="updateAlert = null" @click="onDialogClick">
         <h2>音源「{{ updateAlert?.name }}」更新提示</h2>

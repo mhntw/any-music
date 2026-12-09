@@ -1,14 +1,34 @@
 import { computed, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizeMatchText } from './match'
-import { guessTrackKey, saveJson, shuffleList, normalizeUrl } from './utils'
+import { friendlyError, guessTrackKey, saveJson, shuffleList, normalizeUrl } from './utils'
 import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
-import guessCover3 from './assets/guess-cover-3.jpg'
+import guessCover3 from './assets/guess-cover-beyond.jpg'
 import guessCover4 from './assets/guess-cover-4.jpg'
 import commonMusic from './assets/common-music.json'
 
 const GUESS_LIMIT = 20
+// 冷启动固定歌手池：只从这些华语经典歌手里抽，避免随机到冷门曲目
+// 黄家驹的作品在词库里以 Beyond 名义收录，两个名字并列
+const CLASSIC_ARTISTS = new Set([
+  '邓丽君', '罗大佑', '许冠杰', '崔健', '周杰伦', '李宗盛', '刘欢', '陶喆', '汪峰', '许巍',
+  '刀郎', '张学友', '谭咏麟', '张国荣', '梅艳芳', '王菲', '毛阿敏', '黄家驹', 'Beyond',
+  '刘德华', '周华健', '罗文', '费翔', '杨弦', '胡德夫', '李建复', '苏芮', '齐豫', '潘越云',
+  '蔡琴', '王力宏', '林俊杰', '齐秦', '童安格', '张宇', '郑智化', '朴树', '李健', '老狼',
+  '赵雷', '张雨生', '窦唯', '郑钧', '伍佰', '陈奕迅', '林忆莲', '张惠妹', '蔡依林', '李玟',
+  '韩红', '腾格尔',
+].map(normalizeMatchText))
+
+// 合作歌曲可能是“周杰伦/费玉清”，拆开后返回命中的歌手；不在歌手池返回空串
+function classicArtistOf(singer) {
+  for (const part of String(singer || '').split(/[/、,&，;；]/)) {
+    const name = normalizeMatchText(part)
+    if (CLASSIC_ARTISTS.has(name)) return name
+  }
+  return ''
+}
+
 // 猜你喜欢卡片的封面拼贴缓存键
 const GUESS_COVERS_KEY = 'any-music-guess-covers'
 
@@ -38,7 +58,7 @@ export function useGuess(options = {}) {
   const guessCovers = ref(readGuessCoversCache())
   let guessCoversLoading = false
 
-  // 内置封面：华语乐坛四张代表性专辑（罗大佑、崔健、邓丽君、周杰伦）
+  // 内置封面：邓丽君、罗大佑、Beyond、崔健的经典专辑封面，无缓存时兜底展示
   const FALLBACK_COVERS = [guessCover1, guessCover2, guessCover3, guessCover4]
 
   // 本地池抽取：收藏权重 3，最近播放按位置从 1 平滑衰减到 0.5
@@ -122,36 +142,15 @@ export function useGuess(options = {}) {
       } catch (_) {}
       if (artistFresh.length >= 10) break
     }
-    // 网易云公开的推荐新音乐作为新鲜度来源，失败自动忽略
-    const neteaseFresh = []
-    try {
-      const picks = await invoke('netease_new_songs', { limit: 8 })
-      const tasks = []
-      for (const item of Array.isArray(picks) ? picks : []) {
-        if (!item?.name) continue
-        tasks.push(findKwFallback({ name: item.name, singer: item.singer }))
-        if (tasks.length >= 6) break
-      }
-      for (const track of await Promise.all(tasks)) {
-        if (!track?.id) continue
-        const key = guessTrackKey(track)
-        if (seen.has(key)) continue
-        const match = normalizeMatchText(`${track.name}${track.singer}`)
-        if (heard.has(match)) continue
-        seen.add(key)
-        heard.add(match)
-        neteaseFresh.push(track)
-      }
-    } catch (_) {}
-    // 冷启动兜底：没有收藏/历史，或同歌手与网易云新歌都没取到内容时，
-    // 从内置词库抽 6 位不同歌手的经典歌，按歌名+歌手在酷我找可播放版本
+    // 冷启动兜底：没有收藏/历史，或同歌手没取到内容时，
+    // 从固定歌手池抽 6 位不同歌手的经典歌，按歌名+歌手在酷我找可播放版本
     const lexiconFresh = []
-    if (seeds.length === 0 || (!artistFresh.length && !neteaseFresh.length)) {
+    if (seeds.length === 0 || !artistFresh.length) {
       const picks = []
       const usedArtists = new Set()
       for (const item of shuffleList(commonMusic)) {
         if (!item?.name || !item?.singer) continue
-        const artist = normalizeMatchText(item.singer)
+        const artist = classicArtistOf(item.singer)
         if (!artist || usedArtists.has(artist)) continue
         usedArtists.add(artist)
         picks.push(item)
@@ -171,11 +170,10 @@ export function useGuess(options = {}) {
         lexiconFresh.push(track)
       }
     }
-    // 本地收藏/最近、同歌手、网易云新歌、内置词库四路轮流混排，避免连续同源
+    // 本地收藏/最近、同歌手、内置词库三路轮流混排，避免连续同源
     const groups = [
       pickLocalTracks(6),
       shuffleList(artistFresh).slice(0, 8),
-      shuffleList(neteaseFresh).slice(0, 6),
       shuffleList(lexiconFresh).slice(0, 6),
     ]
     const queue = []
@@ -235,7 +233,7 @@ export function useGuess(options = {}) {
       starting.value = true
       await play(0, queue)
     } catch (e) {
-      error.value = '生成猜你喜欢失败：' + String(e)
+      error.value = '生成猜你喜欢失败：' + friendlyError(e)
     } finally {
       guessing.value = false
       starting.value = false

@@ -36,7 +36,6 @@ defineEmits(['play', 'menu', 'singer'])
       <span
         v-if="singerLink"
         class="col-singer singer-link"
-        title="搜索该歌手"
         @click.stop="$emit('singer', track)"
         @dblclick.stop.prevent
       >{{ track.singer }}</span>

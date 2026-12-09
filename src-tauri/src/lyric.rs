@@ -185,61 +185,6 @@ pub async fn netease_lyric(
     Ok(json!({ "lyric": lyric, "cover": cover }))
 }
 
-/// 网易云公开的推荐新音乐（无需登录）
-#[tauri::command]
-pub async fn netease_new_songs(
-    window: tauri::Window,
-    limit: Option<u32>,
-) -> Result<Vec<Value>, String> {
-    ensure_main(&window)?;
-    let limit = limit.unwrap_or(10).clamp(1, 30);
-    let url = format!("https://music.163.com/api/personalized/newsong?limit={limit}");
-    let client = http_client(10)?;
-    let text = client
-        .get(&url)
-        .header("User-Agent", BILI_UA)
-        .header("Referer", "https://music.163.com")
-        .send()
-        .await
-        .map_err(|err| format!("推荐请求失败：{err}"))?
-        .text()
-        .await
-        .map_err(|err| format!("推荐读取失败：{err}"))?;
-    let json: Value = serde_json::from_str(&text).map_err(|err| format!("解析推荐失败：{err}"))?;
-    let items = json
-        .get("result")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "推荐数据格式不正确".to_string())?;
-    let mut list = Vec::new();
-    for item in items {
-        let song = item.get("song").unwrap_or(item);
-        let name = song
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if name.is_empty() {
-            continue;
-        }
-        let singer = song
-            .get("artists")
-            .and_then(Value::as_array)
-            .map(|artists| {
-                artists
-                    .iter()
-                    .filter_map(|artist| artist.get("name").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
-            .unwrap_or_default();
-        list.push(json!({ "name": name, "singer": singer }));
-        if list.len() >= limit as usize {
-            break;
-        }
-    }
-    Ok(list)
-}
-
 /// 网易云热搜榜：音乐向、更新及时；失败返回空列表
 async fn netease_hot_words() -> Vec<String> {
     let client = match http_client(8) {

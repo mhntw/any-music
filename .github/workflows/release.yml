@@ -46,7 +46,7 @@ jobs:
             'package-lock.json packages[""]': lock.packages?.['']?.version,
             'tauri.conf.json': conf.version,
             'Cargo.toml': /^version = "([^"]+)"/m.exec(cargo)?.[1],
-            'Cargo.lock': /name = "lx-music-tauri-lite"\nversion = "([^"]+)"/.exec(cargoLock)?.[1]
+            'Cargo.lock': /name = "anymusic"\nversion = "([^"]+)"/.exec(cargoLock)?.[1]
           }
           const errors = Object.entries(versions)
             .filter(([, value]) => value !== expected)

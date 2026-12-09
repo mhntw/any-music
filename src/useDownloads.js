@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { downloadFileName, saveJson } from './utils.js'
+import { downloadFileName, friendlyError, saveJson } from './utils.js'
 
 const DOWNLOADS_KEY = 'any-music-downloads'
 // 下载记录只保留最近 300 条，避免长期使用占满 localStorage
@@ -111,7 +111,7 @@ export function useDownloads(options = {}) {
     } catch (e) {
       if (stale()) return
       entry.status = 'error'
-      entry.message = String(e)
+      entry.message = friendlyError(e)
     } finally {
       if (token && downloadTokens.get(track.id) === token) downloadTokens.delete(track.id)
     }

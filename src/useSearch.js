@@ -1,7 +1,7 @@
 import { ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { intervalSeconds, normalizeMatchText, songNameVariants } from './match.js'
-import { createTtlCache } from './utils.js'
+import { createTtlCache, friendlyError } from './utils.js'
 
 // 搜索与分页：酷我为主、网易云补充，两个平台并行取数后合并去重。
 // 关键词、错误提示和页面状态由 App.vue 注入，搜索历史与首页数据通过回调触发。
@@ -169,7 +169,7 @@ export function useSearch(options = {}) {
       await fetchSearchPage(0, seq)
     } catch (e) {
       if (seq !== searchSeq) return
-      error.value = String(e)
+      error.value = friendlyError(e, '搜索失败')
       tracks.value = []
       hasMore.value = false
       platformLabel.value = ''
@@ -187,7 +187,7 @@ export function useSearch(options = {}) {
       await fetchSearchPage(page, seq)
     } catch (e) {
       if (seq !== searchSeq) return
-      error.value = String(e)
+      error.value = friendlyError(e, '搜索失败')
     } finally {
       if (seq === searchSeq) loadingMore.value = false
     }

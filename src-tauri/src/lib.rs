@@ -11,6 +11,8 @@ mod wy;
 
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -42,12 +44,26 @@ pub(crate) struct MusicInfo {
     play_count: Option<u64>,
 }
 
-/// 统一的异步 HTTP 客户端（仅设置超时），失败信息保持原样
+/// 统一的异步 HTTP 客户端（仅设置超时），失败信息保持原样。
+/// 按超时时间缓存 Client，复用连接池和 TLS 会话，避免每次请求重新握手。
+fn http_clients() -> &'static Mutex<HashMap<u64, reqwest::Client>> {
+    static CLIENTS: OnceLock<Mutex<HashMap<u64, reqwest::Client>>> = OnceLock::new();
+    CLIENTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub(crate) fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    let mut clients = http_clients()
+        .lock()
+        .map_err(|_| "HTTP 客户端不可用".to_string())?;
+    if let Some(client) = clients.get(&timeout_secs) {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    clients.insert(timeout_secs, client.clone());
+    Ok(client)
 }
 
 /// 敏感命令只允许主窗口调用，避免沙箱里的第三方音源脚本直接使用
@@ -320,7 +336,6 @@ pub fn run() {
             lyric::get_kw_pic,
             lyric::get_kw_lyric,
             lyric::netease_lyric,
-            lyric::netease_new_songs,
             lyric::hot_search_words,
             webdav::webdav_test,
             webdav::webdav_upload,
@@ -343,6 +358,7 @@ pub fn run() {
             source::get_saved_source,
             source::get_api_list,
             source::import_api,
+            source::update_api,
             source::remove_api,
             source::set_api,
             source::source_request,

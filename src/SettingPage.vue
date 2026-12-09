@@ -16,7 +16,7 @@ const props = defineProps({
   syncStatus: { type: String, default: '' },
   syncing: { type: Boolean, default: false },
   // 音源操作
-  activateApi: { type: Function, required: true },
+  toggleApi: { type: Function, required: true },
   requestRemoveApi: { type: Function, required: true },
   importOnline: { type: Function, required: true },
   applySourceUpdate: { type: Function, required: true },
@@ -46,11 +46,9 @@ function sourceUpdateOf(id) {
         <div v-for="api in apiList" :key="api.id" class="api-row" :class="{ active: api.id === activeId }">
           <label class="lx-check">
             <input
-              type="radio"
-              name="apiSource"
-              :value="api.id"
+              type="checkbox"
               :checked="api.id === activeId"
-              @change="activateApi(api.id)"
+              @change="toggleApi(api.id)"
             />
             <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
             <span class="lx-check-label">

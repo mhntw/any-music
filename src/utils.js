@@ -105,7 +105,7 @@ export function sourceLabelOf(via) {
   if (text.startsWith('本地')) return '本地'
   if (text.startsWith('B站')) return 'B站'
   if (text.startsWith('酷我')) return '酷我'
-  if (text.startsWith('音源')) return '音源'
+  if (text.startsWith('音源')) return 'LX'
   return ''
 }
 

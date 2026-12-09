@@ -185,6 +185,122 @@ pub async fn netease_lyric(
     Ok(json!({ "lyric": lyric, "cover": cover }))
 }
 
+/// 单条评论裁剪成前端需要的字段，避免把整包结构传给页面
+fn map_comment(comment: &Value) -> Option<Value> {
+    let content = comment
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if content.is_empty() {
+        return None;
+    }
+    let user = comment.get("user");
+    let avatar = user
+        .and_then(|value| value.get("avatarUrl"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // 打包后页面处于安全上下文，http 头像会被 WebView 拦截，统一升级为 https
+    let avatar = avatar
+        .strip_prefix("http://")
+        .map(|rest| format!("https://{rest}"))
+        .unwrap_or_else(|| avatar.to_string());
+    Some(json!({
+        "id": comment.get("commentId").and_then(Value::as_u64).unwrap_or(0),
+        "content": content,
+        "nickname": user
+            .and_then(|value| value.get("nickname"))
+            .and_then(Value::as_str)
+            .unwrap_or("匿名用户"),
+        "avatar": avatar,
+        "liked": comment.get("likedCount").and_then(Value::as_u64).unwrap_or(0),
+        "location": comment
+            .get("ipLocation")
+            .and_then(|value| value.get("location"))
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    }))
+}
+
+/// 网易云公开评论（只读）：热评 + 最新分页；wy 曲目可直接传歌曲 id
+#[tauri::command]
+pub async fn netease_comments(
+    window: tauri::Window,
+    id: Option<String>,
+    name: String,
+    singer: Option<String>,
+    duration: Option<u64>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Value, String> {
+    ensure_main(&window)?;
+    let limit = limit.unwrap_or(20).clamp(1, 50);
+    let offset = offset.unwrap_or(0);
+    let client = http_client(10)?;
+
+    let direct = id
+        .as_deref()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0);
+    let song_id = match direct {
+        Some(value) => value,
+        None => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("网易云评论：歌名为空".to_string());
+            }
+            match netease_find_song(
+                &client,
+                name,
+                singer.as_deref().unwrap_or("").trim(),
+                duration.unwrap_or(0),
+            )
+            .await
+            {
+                Ok((id, _)) => id,
+                // 匹配不到对应歌曲属于正常情况，按“暂无评论”处理，不把报错甩给界面
+                Err(err) if err.contains("未找到匹配歌曲") => {
+                    return Ok(json!({
+                        "total": 0,
+                        "more": false,
+                        "hot": json!([]),
+                        "comments": json!([]),
+                    }));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    };
+
+    let url = format!(
+        "https://music.163.com/api/v1/resource/comments/R_SO_4_{song_id}?limit={limit}&offset={offset}"
+    );
+    let data: Value = client
+        .get(&url)
+        .header("Referer", "https://music.163.com")
+        .header("User-Agent", BILI_UA)
+        .send()
+        .await
+        .map_err(|err| format!("网易云评论请求失败：{err}"))?
+        .json()
+        .await
+        .map_err(|err| format!("网易云评论解析失败：{err}"))?;
+
+    let collect = |key: &str| -> Vec<Value> {
+        data.get(key)
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(map_comment).collect())
+            .unwrap_or_default()
+    };
+
+    Ok(json!({
+        "total": data.get("total").and_then(Value::as_u64).unwrap_or(0),
+        "more": data.get("more").and_then(Value::as_bool).unwrap_or(false),
+        "hot": collect("hotComments"),
+        "comments": collect("comments"),
+    }))
+}
+
 /// 网易云热搜榜：音乐向、更新及时；失败返回空列表
 async fn netease_hot_words() -> Vec<String> {
     let client = match http_client(8) {

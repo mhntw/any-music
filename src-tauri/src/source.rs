@@ -535,6 +535,10 @@ pub fn get_saved_source(
 ) -> Result<Option<Value>, String> {
     ensure_main(&window)?;
     let active = state.active_id.lock().unwrap().clone();
+    // 主动停用后不要退回第一个已启用音源
+    if active.is_none() && read_active_source(&app).as_deref() == Some(ACTIVE_SOURCE_OFF) {
+        return Ok(None);
+    }
     let found = load_entries(&app)
         .into_iter()
         .find(|entry| match &active {
@@ -637,6 +641,9 @@ fn sources_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(dir.join("sources.json"))
 }
 
+// active-source.txt 写入该标记表示用户主动停用了音源，重启后不再自动启用
+const ACTIVE_SOURCE_OFF: &str = "-";
+
 fn active_source_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
     app.path()
         .app_data_dir()
@@ -644,15 +651,19 @@ fn active_source_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
         .map(|dir| dir.join("active-source.txt"))
 }
 
-// 记住用户选中的音源，重启后继续使用，而不是总回到第一个已启用音源
-fn save_active_source(app: &tauri::AppHandle, id: Option<&str>) {
+fn write_active_source(app: &tauri::AppHandle, value: &str) {
     let Some(path) = active_source_file(app) else {
         return;
     };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, id.unwrap_or(""));
+    let _ = std::fs::write(path, value);
+}
+
+// 记住用户选中的音源，重启后继续使用，而不是总回到第一个已启用音源
+fn save_active_source(app: &tauri::AppHandle, id: Option<&str>) {
+    write_active_source(app, id.unwrap_or(""));
 }
 
 fn read_active_source(app: &tauri::AppHandle) -> Option<String> {
@@ -829,6 +840,10 @@ pub fn lx_ready(
         // 优先恢复上次选中的音源；它被删除或禁用时再退回第一个已启用音源
         let entries = load_entries(&app);
         let saved = read_active_source(&app);
+        // 用户主动停用时不自动启用任何音源
+        if saved.as_deref() == Some(ACTIVE_SOURCE_OFF) {
+            return Ok(());
+        }
         let entry = saved
             .and_then(|id| {
                 entries
@@ -984,6 +999,26 @@ pub fn set_api(
         .find(|item| item.id == id)
         .ok_or_else(|| "音源不存在".to_string())?;
     activate_source(&app, &state, &entry)
+}
+
+/// 停用当前音源：保留已导入的脚本，只清空激活状态，并记住“主动停用”
+#[tauri::command]
+pub fn deactivate_api(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: State<'_, SourceState>,
+) -> Result<(), String> {
+    ensure_main(&window)?;
+    *state.active_id.lock().unwrap() = None;
+    *state.active_connect.lock().unwrap() = Vec::new();
+    *state.active_hash.lock().unwrap() = String::new();
+    write_active_source(&app, ACTIVE_SOURCE_OFF);
+    *state.inited.lock().unwrap() = None;
+    *state.last_error.lock().unwrap() = None;
+    *state.last_update_alert.lock().unwrap() = None;
+    state.waiters.lock().unwrap().clear();
+    reset_sandbox(&app)?;
+    Ok(())
 }
 
 #[tauri::command]

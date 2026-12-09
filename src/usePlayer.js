@@ -327,6 +327,9 @@ export function usePlayer(options = {}) {
       sourceError = '音源最近解析失败，已跳过'
     } else if (!force && sourceCircuitOpen()) {
       sourceError = '音源暂时不可用，已跳过'
+    } else if (!getActiveId()) {
+      // 没有启用音源时不再请求脚本，直接走 B站兜底
+      sourceError = ''
     } else {
       // 记录发起请求时的音源；等待期间用户可能切换音源，旧请求的成败不能算到新音源头上
       const sourceAt = getActiveId()

@@ -16,6 +16,7 @@ import { useLibrary } from './useLibrary'
 import { useGuess } from './useGuess'
 import { useSearch } from './useSearch'
 import { useNowPlaying } from './useNowPlaying'
+import { useComments } from './useComments'
 import SongList from './SongList.vue'
 import SettingPage from './SettingPage.vue'
 
@@ -439,6 +440,11 @@ function onLyricEscape(event) {
     queueCtx.value = null
     return
   }
+  // 评论抽屉在最上层，优先关它；再按一次才收起全屏歌词
+  if (commentOpen.value) {
+    closeComments()
+    return
+  }
   if (lyricFull.value) lyricFull.value = false
   else if (queueOpen.value) queueOpen.value = false
 }
@@ -788,7 +794,6 @@ const {
   currentCover,
   currentFallbackInfo,
   currentSourceLabel,
-  currentLyric,
   lyricLines,
   lyricStageRef,
   progressPercent,
@@ -807,6 +812,72 @@ const {
   lyricFull,
   settings,
   updateSetting,
+})
+
+// 全屏歌词页评论：打开时才请求，切歌自动关闭面板
+const {
+  open: commentOpen,
+  loading: commentLoading,
+  error: commentError,
+  total: commentTotal,
+  hot: commentHot,
+  latest: commentLatest,
+  more: commentMore,
+  openFor: openComments,
+  prefetch: prefetchComments,
+  close: closeComments,
+  loadMore: loadMoreComments,
+  reset: resetComments,
+} = useComments()
+
+function toggleComments() {
+  if (commentOpen.value) {
+    closeComments()
+    return
+  }
+  // 评论抽屉和播放队列都在右侧，同时只开一个
+  queueOpen.value = false
+  openComments(displayTrack.value)
+}
+
+function toggleQueue() {
+  queueOpen.value = !queueOpen.value
+  if (queueOpen.value) closeComments()
+  closeCtxMenu()
+}
+
+// 播放条封面：进入或退出全屏歌词
+function toggleLyricFull() {
+  if (lyricFull.value) {
+    lyricFull.value = false
+    return
+  }
+  lyricFull.value = true
+  queueOpen.value = false
+}
+
+// 评论数展示：过万折算，避免长数字撑开标题
+function formatCount(value) {
+  const count = Number(value) || 0
+  if (count >= 100000000) return `${(count / 100000000).toFixed(1).replace(/\.0$/, '')}亿`
+  if (count >= 10000) return `${(count / 10000).toFixed(1).replace(/\.0$/, '')}万`
+  return String(count)
+}
+
+// 切歌时关闭评论面板并清空上一首的数据，避免评论数串到新歌上
+watch(() => displayTrack.value?.id, () => {
+  if (commentOpen.value) closeComments()
+  resetComments()
+})
+
+// 切换页面时收起评论抽屉，避免面板停留在其他页面上
+watch(activeNav, () => {
+  if (commentOpen.value) closeComments()
+})
+
+// 进入全屏歌词时预取评论数，供封面下方的入口展示
+watch([() => lyricFull.value, () => displayTrack.value?.id], ([full]) => {
+  if (full && displayTrack.value) prefetchComments(displayTrack.value)
 })
 
 // 点击歌手名按歌手搜索：多歌手取第一位，空名或“未知歌手”不处理
@@ -1176,6 +1247,25 @@ async function activateApi(id) {
   }
 }
 
+// 点击已启用的音源可取消勾选：脚本保留，只停用当前音源
+async function toggleApi(id) {
+  if (activeId.value !== id) {
+    await activateApi(id)
+    return
+  }
+  clearPendingRemove()
+  try {
+    await invoke('deactivate_api')
+    activeId.value = null
+    sourceInfo.value = null
+    resolvedUrls.value = {}
+    resetSourceHealth()
+    sourceResult.value = '已停用音源'
+  } catch (e) {
+    sourceResult.value = '停用音源失败：' + friendlyError(e)
+  }
+}
+
 const onlineUrl = ref('')
 const importingOnline = ref(false)
 
@@ -1376,7 +1466,7 @@ async function testSource() {
 </script>
 
 <template>
-  <div class="app" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="queueOpen = false">
+  <div class="app" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="queueOpen = false; closeComments()">
     <!-- 侧栏 / 播放条图标（自绘 SVG sprite） -->
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
       <defs>
@@ -1455,6 +1545,12 @@ async function testSource() {
         </g>
         <g id="icon-queue" fill="currentColor">
           <path d="M2.5 4.5h19v2.6h-19V4.5zm0 5.95h19v2.6h-19v-2.6zm0 5.95h13v2.6h-13v-2.6z" />
+        </g>
+        <g id="icon-comment" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 9.4 9.4 0 0 1-3.4-.6L4 21l1.7-4.3a8.2 8.2 0 0 1-1.2-4.3 8.4 8.4 0 0 1 8.5-8.4 8.4 8.4 0 0 1 8 7.5z" />
+          <circle cx="8.6" cy="11.5" r="1.05" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="11.5" r="1.05" fill="currentColor" stroke="none" />
+          <circle cx="15.4" cy="11.5" r="1.05" fill="currentColor" stroke="none" />
         </g>
       </defs>
     </svg>
@@ -1771,7 +1867,7 @@ async function testSource() {
           :settings="settings"
           :sync-status="syncStatus"
           :syncing="syncing"
-          :activate-api="activateApi"
+          :toggle-api="toggleApi"
           :request-remove-api="requestRemoveApi"
           :import-online="importOnline"
           :apply-source-update="applySourceUpdate"
@@ -1812,10 +1908,10 @@ async function testSource() {
             :src="currentCover"
             alt=""
             referrerpolicy="no-referrer"
-            @click="lyricFull = true; queueOpen = false"
+            @click="toggleLyricFull()"
             @error="onCoverError(displayTrack?.id, currentCover)"
           />
-          <div v-else class="cover cover-btn placeholder" @click="lyricFull = true; queueOpen = false">♪</div>
+          <div v-else class="cover cover-btn placeholder" @click="toggleLyricFull()">♪</div>
           <div class="playing-info">
             <div class="song-line">
             <span class="song-name">{{ displayTrack.name }}</span>
@@ -1823,7 +1919,7 @@ async function testSource() {
             <span
               v-if="currentFallbackInfo"
               class="source-hint"
-            >B站 · {{ currentFallbackInfo.title }}</span>
+            >B站</span>
             <span
               v-else-if="currentSourceLabel"
               class="source-hint"
@@ -1843,6 +1939,15 @@ async function testSource() {
           >
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="isFavorite(displayTrack) ? '#icon-heart-solid' : '#icon-heart'" /></svg>
           </button>
+          <button
+            type="button"
+            class="bar-btn"
+            :class="{ active: commentOpen }"
+            aria-label="评论"
+            @click.stop="toggleComments(); closeCtxMenu()"
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-comment" /></svg>
+          </button>
           <button type="button" class="bar-btn" :aria-label="`播放模式：${playModeInfo.label}`" @click.stop="cyclePlayMode(); closeCtxMenu()">
             <svg class="icon" :viewBox="playModeInfo.box" aria-hidden="true"><use :href="playModeInfo.icon" /></svg>
           </button>
@@ -1851,7 +1956,7 @@ async function testSource() {
             class="bar-btn"
             :class="{ active: queueOpen }"
             aria-label="播放队列"
-            @click.stop="queueOpen = !queueOpen; closeCtxMenu()"
+            @click.stop="toggleQueue()"
           >
             <svg class="icon" viewBox="2 4 20 16" aria-hidden="true"><use href="#icon-queue" /></svg>
           </button>
@@ -1927,9 +2032,13 @@ async function testSource() {
       </div>
     </Transition>
 
-    <div v-if="lyricFull && currentLyric" class="lyric-stage" data-tauri-drag-region>
+    <div v-if="lyricFull && displayTrack" class="lyric-stage" data-tauri-drag-region>
       <div class="lyric-stage-top">
-        <button type="button" class="lx-btn" @click="lyricFull = false">收起</button>
+        <button type="button" class="lyric-stage-collapse" aria-label="收起歌词" @click="lyricFull = false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
       </div>
       <div class="lyric-stage-main">
         <div class="disc" :class="{ spinning: isPlaying }">
@@ -1945,6 +2054,11 @@ async function testSource() {
         </div>
         <div class="lyric-stage-title">{{ displayTrack?.name }}</div>
         <div v-if="displayTrack?.singer" class="lyric-stage-artist">{{ displayTrack?.singer }}</div>
+        <button v-if="displayTrack" type="button" class="comment-entry" @click.stop="openComments(displayTrack)">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-comment" /></svg>
+          <span>评论</span>
+          <span v-if="commentTotal">{{ formatCount(commentTotal) }}</span>
+        </button>
       </div>
       <div ref="lyricStageRef" class="lyric-stage-lines">
         <template v-if="lyricLines.length">
@@ -1955,9 +2069,61 @@ async function testSource() {
             :class="{ active: index === currentLineIndex }"
           >{{ line.text }}</div>
         </template>
-        <div v-else class="lyric-stage-line active">{{ currentLyric }}</div>
+        <div v-else class="lyric-stage-line lyric-stage-empty">暂无歌词</div>
       </div>
     </div>
+
+    <Transition name="comment-drawer">
+      <aside v-if="commentOpen" class="comment-panel" @click.stop>
+        <header class="comment-head">
+          <strong>评论</strong>
+          <span v-if="commentTotal" class="comment-total">{{ formatCount(commentTotal) }}</span>
+          <button type="button" class="comment-close" aria-label="收起评论" @click="closeComments">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="comment-body">
+          <p v-if="commentLoading && !commentHot.length && !commentLatest.length" class="comment-tip">评论加载中…</p>
+          <p v-else-if="commentError && !commentHot.length && !commentLatest.length" class="comment-tip">{{ commentError }}</p>
+          <template v-else-if="commentHot.length || commentLatest.length">
+            <template v-if="commentHot.length">
+              <p class="comment-section">热门评论</p>
+              <article v-for="item in commentHot" :key="`hot-${item.id}`" class="comment-item">
+                <img v-if="item.avatar" class="comment-avatar" :src="item.avatar" alt="" loading="lazy" referrerpolicy="no-referrer" />
+                <div class="comment-main">
+                  <div class="comment-meta">
+                    <span class="comment-name">{{ item.nickname }}</span>
+                    <span v-if="item.location" class="comment-location">{{ item.location }}</span>
+                    <span v-if="item.liked" class="comment-like">♥ {{ formatCount(item.liked) }}</span>
+                  </div>
+                  <p class="comment-text">{{ item.content }}</p>
+                </div>
+              </article>
+            </template>
+            <template v-if="commentLatest.length">
+              <p class="comment-section">最新评论</p>
+              <article v-for="item in commentLatest" :key="`latest-${item.id}`" class="comment-item">
+                <img v-if="item.avatar" class="comment-avatar" :src="item.avatar" alt="" loading="lazy" referrerpolicy="no-referrer" />
+                <div class="comment-main">
+                  <div class="comment-meta">
+                    <span class="comment-name">{{ item.nickname }}</span>
+                    <span v-if="item.location" class="comment-location">{{ item.location }}</span>
+                    <span v-if="item.liked" class="comment-like">♥ {{ formatCount(item.liked) }}</span>
+                  </div>
+                  <p class="comment-text">{{ item.content }}</p>
+                </div>
+              </article>
+            </template>
+            <button v-if="commentMore" type="button" class="lx-btn comment-more" :disabled="commentLoading" @click="loadMoreComments(displayTrack)">
+              {{ commentLoading ? '加载中…' : '加载更多' }}
+            </button>
+          </template>
+          <p v-else class="comment-tip">暂无评论</p>
+        </div>
+      </aside>
+    </Transition>
 
     <p v-if="error" class="error-toast" @click="error = ''">{{ displayError }}</p>
 

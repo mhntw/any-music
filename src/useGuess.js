@@ -4,7 +4,7 @@ import { normalizeMatchText } from './match'
 import { friendlyError, guessTrackKey, saveJson, shuffleList, normalizeUrl } from './utils'
 import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
-import guessCover3 from './assets/guess-cover-beyond.jpg'
+import guessCover3 from './assets/guess-cover-jay.jpg'
 import guessCover4 from './assets/guess-cover-4.jpg'
 import commonMusic from './assets/common-music.json'
 
@@ -58,7 +58,7 @@ export function useGuess(options = {}) {
   const guessCovers = ref(readGuessCoversCache())
   let guessCoversLoading = false
 
-  // 内置封面：邓丽君、罗大佑、Beyond、崔健的经典专辑封面，无缓存时兜底展示
+  // 内置封面：邓丽君、罗大佑、周杰伦、崔健的经典专辑封面，无缓存时兜底展示
   const FALLBACK_COVERS = [guessCover1, guessCover2, guessCover3, guessCover4]
 
   // 本地池抽取：收藏权重 3，最近播放按位置从 1 平滑衰减到 0.5
@@ -271,12 +271,20 @@ export function useGuess(options = {}) {
   async function resolveGuessCover(track) {
     const cached = extras.value[track.id]?.cover
     if (cached) return cached
+    let url = ''
     if (track.source === 'kw' && track.songmid) {
       try {
-        return normalizeUrl(await invoke('get_kw_pic', { songmid: track.songmid }))
+        url = normalizeUrl(await invoke('get_kw_pic', { songmid: track.songmid }))
       } catch (_) {}
     }
-    return normalizeUrl(track.img)
+    if (!url) url = normalizeUrl(track.img)
+    // 打包后是安全上下文，http 封面会被 WebView 拦截，统一走本地代理
+    if (/^http:\/\//.test(url)) {
+      try {
+        return (await invoke('proxy_image', { url })) || url
+      } catch (_) {}
+    }
+    return url
   }
 
   async function loadGuessCovers() {

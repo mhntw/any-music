@@ -68,7 +68,7 @@ test('sourceLabelOf 收敛播放来源', () => {
   assert.equal(sourceLabelOf('B站备用源'), 'B站')
   assert.equal(sourceLabelOf('本地文件'), '本地')
   assert.equal(sourceLabelOf('酷我直链'), '酷我')
-  assert.equal(sourceLabelOf('音源 星海'), '音源')
+  assert.equal(sourceLabelOf('音源 星海'), 'LX')
   assert.equal(sourceLabelOf(''), '')
   assert.equal(sourceLabelOf('未知来源'), '')
 })

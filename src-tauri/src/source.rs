@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -67,7 +67,8 @@ pub(crate) struct SourceState {
     active_id: Mutex<Option<String>>,
     active_connect: Mutex<Vec<String>>,
     active_hash: Mutex<String>,
-    pending_code: Mutex<Option<String>>,
+    // 沙箱就绪前待执行的脚本：(音源 id, 脚本)。取用时必须核对 id 仍为当前激活音源。
+    pending_code: Mutex<Option<(String, String)>>,
     inited: Mutex<Option<Value>>,
     last_error: Mutex<Option<String>>,
     waiters: Mutex<HashMap<String, oneshot::Sender<Value>>>,
@@ -188,19 +189,31 @@ fn is_public_address(ip: IpAddr) -> bool {
     }
 }
 
-fn host_is_public(host: &str) -> Result<bool, String> {
+/// 解析并校验域名对应的全部 IP，返回已校验的地址。
+/// 调用方必须把这些地址固定进 reqwest 的解析结果（resolve_to_addrs），
+/// 否则校验通过后 DNS 重绑定仍可让实际连接落到内网地址。
+fn public_socket_addrs(host: &str) -> Result<Vec<SocketAddr>, String> {
     let host = host.trim().trim_end_matches('.');
-    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
-        return Ok(false);
+    if host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || host.ends_with(".localhost")
+    {
+        return Err("禁止访问内网或本机地址".to_string());
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(is_public_address(ip));
+        if !is_public_address(ip) {
+            return Err("禁止访问内网或本机地址".to_string());
+        }
+        return Ok(vec![SocketAddr::new(ip, 0)]);
     }
-    let addresses: Vec<_> = (host, 80)
+    let addresses: Vec<SocketAddr> = (host, 80)
         .to_socket_addrs()
         .map_err(|err| format!("域名解析失败：{err}"))?
         .collect();
-    Ok(!addresses.is_empty() && addresses.iter().all(|addr| is_public_address(addr.ip())))
+    if addresses.is_empty() || !addresses.iter().all(|addr| is_public_address(addr.ip())) {
+        return Err("禁止访问内网或本机地址".to_string());
+    }
+    Ok(addresses)
 }
 
 fn redacted_header_names(headers: &HashMap<String, String>) -> Vec<String> {
@@ -210,7 +223,7 @@ fn redacted_header_names(headers: &HashMap<String, String>) -> Vec<String> {
     names
 }
 
-fn validate_lx_target(url: &Url, connect: &[String]) -> Result<String, String> {
+fn validate_lx_target(url: &Url, connect: &[String]) -> Result<(String, Vec<SocketAddr>), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("仅支持 http/https 请求".to_string());
     }
@@ -225,10 +238,9 @@ fn validate_lx_target(url: &Url, connect: &[String]) -> Result<String, String> {
     if !connect_allowed(&host, connect) {
         return Err(format!("音源未声明该域名访问权：{host}"));
     }
-    if !host_is_public(&host)? {
-        return Err(format!("禁止访问内网或本机地址：{host}"));
-    }
-    Ok(host)
+    let addrs = public_socket_addrs(&host)
+        .map_err(|_| format!("禁止访问内网或本机地址：{host}"))?;
+    Ok((host, addrs))
 }
 
 #[derive(Debug, Serialize)]
@@ -313,12 +325,11 @@ pub async fn lx_request(
         .clone();
 
     let mut current_url = Url::parse(&url).map_err(|err| format!("请求地址不合法：{err}"))?;
-    let host = validate_lx_target(&current_url, &connect)?;
     // 只记录方法、域名、header 名与脚本哈希；不记录 URL 查询串、header 值和响应体
     trace_lx(&format!(
         "REQ {} host={} headers={:?} hash={}",
         method_text,
-        host,
+        current_url.host_str().unwrap_or(""),
         redacted_header_names(&options.headers),
         active_hash
     ));
@@ -331,24 +342,30 @@ pub async fn lx_request(
             reqwest::header::HeaderValue::from_str(value).map_err(|err| err.to_string())?,
         );
     }
-    let build_client = |no_proxy: bool| -> Result<reqwest::Client, String> {
-        let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_millis(timeout_ms))
-            .redirect(reqwest::redirect::Policy::none());
-        if no_proxy {
-            builder = builder.no_proxy();
-        }
-        builder.build().map_err(|err| err.to_string())
-    };
-    let client = build_client(false)?;
-    let direct_client = build_client(true)?;
     let mut body = options.body.clone();
-    let mut current_host = host.clone();
+    let mut current_host = current_url
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     let mut redirects = 0u32;
 
-    // 重定向必须逐跳校验域名与 IP，避免先校验公网地址再被跳到内网
+    // 重定向必须逐跳校验域名与 IP；校验通过的地址直接固定进 reqwest 的解析器，
+    // 防止校验与实际连接之间发生 DNS 重绑定
     let response = loop {
-        let host = validate_lx_target(&current_url, &connect)?;
+        let (host, addrs) = validate_lx_target(&current_url, &connect)?;
+        let build_client = |no_proxy: bool| -> Result<reqwest::Client, String> {
+            let mut builder = reqwest::Client::builder()
+                .timeout(Duration::from_millis(timeout_ms))
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve_to_addrs(&host, &addrs);
+            if no_proxy {
+                builder = builder.no_proxy();
+            }
+            builder.build().map_err(|err| err.to_string())
+        };
+        let client = build_client(false)?;
+        let direct_client = build_client(true)?;
         let mut request = client.request(method.clone(), current_url.clone());
         for (name, value) in &headers {
             request = request.header(name.clone(), value.clone());
@@ -432,7 +449,7 @@ pub async fn lx_request(
     let body_text = String::from_utf8_lossy(&bytes).to_string();
     trace_lx(&format!(
         "RESP host={} status={} bytes={}",
-        host, status_code, byte_count
+        current_host, status_code, byte_count
     ));
 
     Ok(LxResponse {
@@ -719,15 +736,34 @@ fn activate_source(
     *state.last_error.lock().unwrap() = None;
     *state.last_update_alert.lock().unwrap() = None;
     state.waiters.lock().unwrap().clear();
+    // 先清掉可能残留的待执行脚本，防止已停用/删除的音源在沙箱就绪后被意外执行
+    *state.pending_code.lock().unwrap() = None;
+    let previous_id = state.active_id.lock().unwrap().clone();
+    let previous_connect = state.active_connect.lock().unwrap().clone();
+    let previous_hash = state.active_hash.lock().unwrap().clone();
+    let previous_saved = read_active_source(app);
+    let rollback = || {
+        *state.active_id.lock().unwrap() = previous_id.clone();
+        *state.active_connect.lock().unwrap() = previous_connect.clone();
+        *state.active_hash.lock().unwrap() = previous_hash.clone();
+        save_active_source(app, previous_saved.as_deref());
+    };
     *state.active_id.lock().unwrap() = Some(entry.id.clone());
     *state.active_connect.lock().unwrap() = entry.connect.clone();
     *state.active_hash.lock().unwrap() = entry.code_hash.clone();
     save_active_source(app, Some(&entry.id));
-    reset_sandbox(app)?;
+    if let Err(err) = reset_sandbox(app) {
+        rollback();
+        return Err(err);
+    }
     if state.ready.load(Ordering::SeqCst) {
-        eval_source(app, &entry.code)?;
+        // 执行失败必须回滚激活状态，否则界面显示已启用但沙箱里没有 handler
+        if let Err(err) = eval_source(app, &entry.code) {
+            rollback();
+            return Err(err);
+        }
     } else {
-        *state.pending_code.lock().unwrap() = Some(entry.code.clone());
+        *state.pending_code.lock().unwrap() = Some((entry.id.clone(), entry.code.clone()));
     }
     Ok(entry_meta(entry))
 }
@@ -834,8 +870,12 @@ pub fn lx_ready(
     ensure_sandbox(&window)?;
     state.ready.store(true, Ordering::SeqCst);
     let pending = state.pending_code.lock().unwrap().take();
-    if let Some(code) = pending {
-        eval_source(&app, &code)?;
+    if let Some((id, code)) = pending {
+        // 沙箱就绪前用户可能已停用或删除该音源，取用时必须复核
+        let active = state.active_id.lock().unwrap().clone();
+        if active.as_deref() == Some(id.as_str()) {
+            eval_source(&app, &code)?;
+        }
     } else {
         // 优先恢复上次选中的音源；它被删除或禁用时再退回第一个已启用音源
         let entries = load_entries(&app);
@@ -976,6 +1016,7 @@ pub fn remove_api(
         *state.active_id.lock().unwrap() = None;
         *state.active_connect.lock().unwrap() = Vec::new();
         *state.active_hash.lock().unwrap() = String::new();
+        *state.pending_code.lock().unwrap() = None;
         save_active_source(&app, None);
         *state.inited.lock().unwrap() = None;
         *state.last_error.lock().unwrap() = None;
@@ -1012,6 +1053,7 @@ pub fn deactivate_api(
     *state.active_id.lock().unwrap() = None;
     *state.active_connect.lock().unwrap() = Vec::new();
     *state.active_hash.lock().unwrap() = String::new();
+    *state.pending_code.lock().unwrap() = None;
     write_active_source(&app, ACTIVE_SOURCE_OFF);
     *state.inited.lock().unwrap() = None;
     *state.last_error.lock().unwrap() = None;

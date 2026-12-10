@@ -18,6 +18,9 @@ export function useComments() {
 
   const cache = new Map()
   let requestId = 0
+  // 后端会过滤空评论、前端会按 id 去重，展示条数不等于接口已消费的条数，
+  // 分页 offset 必须按接口实际返回的条数累计，否则会重复拉取或卡住翻页
+  let nextOffset = 0
 
   // 热评也会出现在最新列表里，展示时按 id 去重
   const latest = computed(() => {
@@ -44,6 +47,7 @@ export function useComments() {
       hot: hot.value,
       comments: comments.value,
       more: more.value,
+      offset: nextOffset,
       at: Date.now(),
     })
   }
@@ -53,6 +57,7 @@ export function useComments() {
     hot.value = Array.isArray(data?.hot) ? data.hot : []
     comments.value = Array.isArray(data?.comments) ? data.comments : []
     more.value = Boolean(data?.more)
+    nextOffset = comments.value.length
   }
 
   async function request(track, offset, append) {
@@ -71,13 +76,15 @@ export function useComments() {
       })
       if (current !== requestId) return
       if (append) {
+        const page = Array.isArray(data?.comments) ? data.comments : []
         const seen = new Set(comments.value.map((item) => item.id))
-        for (const item of data?.comments || []) {
+        for (const item of page) {
           if (item && !seen.has(item.id)) {
             comments.value.push(item)
             seen.add(item.id)
           }
         }
+        nextOffset += page.length
         more.value = Boolean(data?.more)
       } else {
         apply(data)
@@ -105,6 +112,7 @@ export function useComments() {
       hot.value = hit.hot
       comments.value = hit.comments
       more.value = hit.more
+      nextOffset = hit.offset || hit.comments.length
       loading.value = false
       return
     }
@@ -112,6 +120,7 @@ export function useComments() {
     hot.value = []
     comments.value = []
     more.value = false
+    nextOffset = 0
     request(track, 0, false)
   }
 
@@ -121,6 +130,7 @@ export function useComments() {
     const key = keyOf(track)
     if (cached(key) || (loading.value && songKey.value === key)) return
     songKey.value = key
+    nextOffset = 0
     request(track, 0, false)
   }
 
@@ -142,12 +152,13 @@ export function useComments() {
     hot.value = []
     comments.value = []
     more.value = false
+    nextOffset = 0
     songKey.value = ''
   }
 
   function loadMore(track) {
     if (!open.value || loading.value || !more.value || !track?.name) return
-    request(track, comments.value.length, true)
+    request(track, nextOffset, true)
   }
 
   return { open, loading, error, total, hot, latest, more, openFor, prefetch, close, loadMore, reset }

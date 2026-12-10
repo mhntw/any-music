@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ref } from 'vue'
 import { useDownloads } from './useDownloads.js'
+import { resolvedKey } from './utils.js'
 
 // 下载记录会写 localStorage，Node 环境用内存实现
 const store = new Map()
@@ -71,7 +72,7 @@ test('取消后迟到的解析结果不会再发起下载', async () => {
     },
   })
   api.downloadTrack(track)
-  api.cancelDownload(track.id)
+  api.cancelDownload(track)
   gate.resolve({ url: 'https://a/1.mp3' })
   await sleep(10)
 
@@ -96,7 +97,7 @@ test('重试后旧任务迟到的结果不会覆盖新任务', async () => {
     },
   })
   api.downloadTrack(track)
-  api.cancelDownload(track.id)
+  api.cancelDownload(track)
   api.retryDownload(api.downloads.value[0])
   await sleep(10)
 
@@ -122,7 +123,7 @@ test('删除记录后迟到的下载结果不再写回', async () => {
   })
   api.downloadTrack(track)
   await sleep(5)
-  api.removeDownload(track.id)
+  api.removeDownload(track)
   gate.resolve()
   await sleep(10)
 
@@ -142,11 +143,11 @@ test('旧任务的进度事件不会覆盖新任务进度', async () => {
   api.downloadTrack(track)
   await sleep(5)
 
-  api.onDownloadProgress({ taskId: `${track.id}#1`, received: 50, total: 100 })
+  api.onDownloadProgress({ taskId: `${resolvedKey(track)}#1`, received: 50, total: 100 })
   assert.equal(api.downloads.value[0].progress, 50)
 
   // 过期任务的进度不应改写
-  api.onDownloadProgress({ taskId: `${track.id}#0`, received: 90, total: 100 })
+  api.onDownloadProgress({ taskId: `${resolvedKey(track)}#0`, received: 90, total: 100 })
   assert.equal(api.downloads.value[0].progress, 50)
 
   gate.resolve()

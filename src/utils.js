@@ -68,6 +68,14 @@ export function resolvedKey(track) {
   return `${track?.source || 'kw'}:${track?.id || ''}`
 }
 
+// 收藏/下载等持久化记录可能来自旧版本（没有 source 字段），
+// 匹配时对这类记录退回按 id 比较，避免升级后旧数据全部失效。
+export function sameTrack(a, b) {
+  if (!a || !b) return false
+  if (a.source && b.source) return a.source === b.source && a.id === b.id
+  return a.id === b.id
+}
+
 export function guessTrackKey(track) {
   return `${track?.source || ''}:${track?.id || ''}`
 }

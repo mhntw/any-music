@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
 use crate::bili::BILI_UA;
-use crate::{ensure_main, http_client};
+use crate::{ensure_main, http_client, read_body_limited};
 
 // ── 封面取色（动态背景）─────────────────────────────────
 const COVER_COLOR_MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -18,11 +18,7 @@ async fn download_cover_bytes(url: &str) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("封面请求失败：{err}"))?
         .error_for_status()
         .map_err(|err| format!("封面请求失败：HTTP {err}"))?;
-    let bytes = response.bytes().await.map_err(|err| err.to_string())?;
-    if bytes.len() > COVER_COLOR_MAX_BYTES {
-        return Err("封面文件过大".to_string());
-    }
-    Ok(bytes.to_vec())
+    read_body_limited(response, COVER_COLOR_MAX_BYTES).await
 }
 
 // 统计主要色块：鲜艳、不过暗的像素权重更高，再压暗到适合背景的亮度

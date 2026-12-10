@@ -127,4 +127,6 @@ jobs:
           generateReleaseNotes: true
           tauriScript: npm run tauri:ci
           uploadUpdaterJson: false
+          # 双架构 macOS 构建时，原始 .app 名称相同会互相覆盖，资产名带上架构区分
+          releaseAssetNamePattern: '[name]_[version]_[platform]_[arch][ext]'
           args: ${{ matrix.args }}

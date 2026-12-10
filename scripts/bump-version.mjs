@@ -30,16 +30,8 @@ if (!matched) {
 
 const next = requested || `${matched[1]}.${matched[2]}.${Number(matched[3]) + 1}`
 
-conf.version = next
-pkg.version = next
-lock.version = next
-if (lock.packages?.['']) lock.packages[''].version = next
-
-writeFileSync(confPath, `${JSON.stringify(conf, null, 2)}\n`)
-writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`)
-writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`)
-
 // Cargo 包版本与锁文件同步，避免二进制元数据与安装包版本不一致
+// 所有校验都在写盘之前完成，避免中途失败留下版本号不一致的半更新状态
 const nextCargo = cargo.replace(/^version = "[^"]*"/m, `version = "${next}"`)
 const cargoName = /^name = "([^"]+)"/m.exec(cargo)?.[1]
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -50,11 +42,18 @@ if (cargoName && !cargoLockPattern.test(cargoLock)) {
   console.error(`Cargo.lock 中未找到 ${cargoName} 的版本记录，已停止更新`)
   process.exit(1)
 }
-
 const nextCargoLock = cargoLockPattern
   ? cargoLock.replace(cargoLockPattern, `$1${next}$2`)
   : cargoLock
 
+conf.version = next
+pkg.version = next
+lock.version = next
+if (lock.packages?.['']) lock.packages[''].version = next
+
+writeFileSync(confPath, `${JSON.stringify(conf, null, 2)}\n`)
+writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`)
+writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`)
 writeFileSync(cargoPath, nextCargo)
 writeFileSync(cargoLockPath, nextCargoLock)
 

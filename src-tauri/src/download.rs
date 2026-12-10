@@ -37,6 +37,20 @@ pub(crate) struct DownloadCancelState {
     tasks: Mutex<HashSet<String>>,
 }
 
+/// 下载任务结束时自动移除取消标记，保证任何返回路径都不会残留 taskId
+struct CancelTaskGuard<'a> {
+    tasks: &'a Mutex<HashSet<String>>,
+    task_id: String,
+}
+
+impl Drop for CancelTaskGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.remove(&self.task_id);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn cancel_download(
     window: tauri::Window,
@@ -44,11 +58,12 @@ pub fn cancel_download(
     state: State<'_, DownloadCancelState>,
 ) -> Result<(), String> {
     ensure_main(&window)?;
-    state
-        .tasks
-        .lock()
-        .map_err(|_| "取消下载失败".to_string())?
-        .insert(task_id);
+    let mut tasks = state.tasks.lock().map_err(|_| "取消下载失败".to_string())?;
+    // 取消尚未开始的任务时没有对应的下载流程来清理，限制集合规模避免无限增长
+    if tasks.len() > 256 {
+        tasks.clear();
+    }
+    tasks.insert(task_id);
     Ok(())
 }
 
@@ -69,6 +84,15 @@ pub async fn download_music(
     album: Option<String>,
 ) -> Result<String, String> {
     ensure_main(&window)?;
+    state
+        .tasks
+        .lock()
+        .map_err(|_| "下载状态不可用".to_string())?
+        .insert(task_id.clone());
+    let _cancel_guard = CancelTaskGuard {
+        tasks: &state.tasks,
+        task_id: task_id.clone(),
+    };
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("下载地址不合法".to_string());
     }
@@ -119,18 +143,30 @@ pub async fn download_music(
     };
     let mut received: u64 = 0;
     let mut failure: Option<String> = None;
-    loop {
-        // 用户点取消后，下一块数据前停止并删除半截文件
-        if state
+    let is_cancelled = || {
+        state
             .tasks
             .lock()
             .map(|tasks| tasks.contains(&task_id))
             .unwrap_or(false)
-        {
+    };
+    loop {
+        if is_cancelled() {
             failure = Some("已取消".to_string());
             break;
         }
-        match response.chunk().await {
+        // chunk() 可能长时间阻塞（服务端 stalled），用短周期轮询让取消能及时生效
+        let chunk = tokio::select! {
+            result = response.chunk() => result,
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                if is_cancelled() {
+                    failure = Some("已取消".to_string());
+                    break;
+                }
+                continue;
+            }
+        };
+        match chunk {
             Ok(Some(chunk)) => {
                 if let Err(err) = file.write_all(&chunk) {
                     failure = Some(format!("写入文件失败：{err}"));

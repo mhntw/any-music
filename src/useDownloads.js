@@ -1,12 +1,16 @@
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { downloadFileName, friendlyError, saveJson } from './utils.js'
+import { downloadFileName, friendlyError, resolvedKey, sameTrack, saveJson } from './utils.js'
 
 const DOWNLOADS_KEY = 'any-music-downloads'
 // 下载记录只保留最近 300 条，避免长期使用占满 localStorage
 const DOWNLOADS_LIMIT = 300
 // 并发上限：最多同时下载 3 个，其余排队等待
 const MAX_CONCURRENT_DOWNLOADS = 3
+
+// 下载记录可能来自旧版本（没有 source），匹配用 sameTrack 兼容；
+// 本次会话的取消标记一律用带来源的键，避免跨音源 id 碰撞。
+const entryKey = item => `${item?.source || ''}:${item?.id || ''}`
 
 // 下载队列：并发控制、进度、记录持久化。
 // 播放地址解析与附加信息由 usePlayer 注入，记录变化会写回 localStorage。
@@ -76,11 +80,12 @@ export function useDownloads(options = {}) {
     entry.message = ''
     saveDownloads()
     let token = ''
+    const key = resolvedKey(track)
     // 任务被删除、被取消，或已被新的重试任务接手时，旧任务不能再写状态
     const stale = () =>
       !isAlive(entry) ||
       entry.status !== 'downloading' ||
-      (token && downloadTokens.get(track.id) !== token)
+      (token && downloadTokens.get(key) !== token)
     try {
       const { url } = await resolveTrackUrl(track)
       // 解析期间可能已被取消或删除，不再发起真正的下载
@@ -88,10 +93,10 @@ export function useDownloads(options = {}) {
       await fetchExtras(track)
       // 获取封面歌词期间同样可能被取消
       if (stale()) return
-      const extra = extras.value[track.id] || {}
+      const extra = extras.value[key] || {}
       const fileName = downloadFileName(track, url)
-      token = `${track.id}#${(tokenSeq += 1)}`
-      downloadTokens.set(track.id, token)
+      token = `${key}#${(tokenSeq += 1)}`
+      downloadTokens.set(key, token)
       const path = await request('download_music', {
         taskId: token,
         url,
@@ -113,7 +118,7 @@ export function useDownloads(options = {}) {
       entry.status = 'error'
       entry.message = friendlyError(e)
     } finally {
-      if (token && downloadTokens.get(track.id) === token) downloadTokens.delete(track.id)
+      if (token && downloadTokens.get(key) === token) downloadTokens.delete(key)
     }
     saveDownloads()
   }
@@ -121,7 +126,7 @@ export function useDownloads(options = {}) {
   // 本地音乐没有下载意义；已下载/下载中只展示状态，不重复触发
   function downloadStateOf(track) {
     if (!track || track.source === 'local') return 'hidden'
-    const item = downloads.value.find(entry => entry.id === track.id)
+    const item = downloads.value.find(entry => sameTrack(entry, track))
     if (!item) return 'idle'
     if (item.status === 'done') return 'done'
     if (item.status === 'waiting' || item.status === 'downloading') return 'busy'
@@ -132,7 +137,7 @@ export function useDownloads(options = {}) {
     if (!track?.id) return
     if (downloadStateOf(track) !== 'idle') return
 
-    let entry = downloads.value.find(item => item.id === track.id)
+    let entry = downloads.value.find(item => sameTrack(item, track))
     if (!entry) {
       downloads.value.unshift({
         id: track.id,
@@ -178,20 +183,21 @@ export function useDownloads(options = {}) {
     playTrack(track)
   }
 
-  // 停止排队或进行中的任务，不改列表记录
-  function stopDownload(id) {
-    const index = pendingDownloads.findIndex(job => job.entry.id === id)
+  // 停止排队或进行中的任务，不改列表记录；key 为带来源的键
+  function stopDownload(key) {
+    const index = pendingDownloads.findIndex(job => entryKey(job.entry) === key)
     if (index >= 0) pendingDownloads.splice(index, 1)
-    const token = downloadTokens.get(id)
+    const token = downloadTokens.get(key)
     if (token) void request('cancel_download', { taskId: token }).catch(() => {})
-    downloadTokens.delete(id)
+    downloadTokens.delete(key)
   }
 
   // 取消下载：保留记录并标记为已取消，便于重试
-  function cancelDownload(id) {
-    const entry = downloads.value.find(item => item.id === id)
+  function cancelDownload(item) {
+    if (!item) return
+    const entry = downloads.value.find(candidate => sameTrack(candidate, item))
     if (!entry || !['waiting', 'downloading'].includes(entry.status)) return
-    stopDownload(id)
+    stopDownload(entryKey(entry))
     entry.status = 'error'
     entry.message = '已取消'
     saveDownloads()
@@ -212,9 +218,10 @@ export function useDownloads(options = {}) {
     })
   }
 
-  function removeDownload(id) {
-    stopDownload(id)
-    downloads.value = downloads.value.filter(item => item.id !== id)
+  function removeDownload(item) {
+    if (!item) return
+    stopDownload(entryKey(item))
+    downloads.value = downloads.value.filter(candidate => !sameTrack(candidate, item))
     saveDownloads()
   }
 
@@ -228,12 +235,12 @@ export function useDownloads(options = {}) {
   // 转发 Tauri 的下载进度事件（App.vue 负责监听）
   function onDownloadProgress(payload = {}) {
     const token = String(payload.taskId || '')
-    const id = token.includes('#') ? token.slice(0, token.indexOf('#')) : token
-    if (!id) return
+    const key = token.includes('#') ? token.slice(0, token.indexOf('#')) : token
+    if (!key) return
     // 旧任务迟到的进度不覆盖新任务
-    const active = downloadTokens.get(id)
+    const active = downloadTokens.get(key)
     if (active && active !== token) return
-    const entry = downloads.value.find(item => item.id === id)
+    const entry = downloads.value.find(item => entryKey(item) === key)
     if (!entry) return
     entry.progress = payload.total
       ? Math.min(100, Math.round((payload.received / payload.total) * 100))

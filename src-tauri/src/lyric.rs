@@ -4,7 +4,10 @@ use serde_json::{json, Value};
 use std::io::Read;
 
 use crate::bili::BILI_UA;
-use crate::{ensure_main, http_client, url_encode};
+use crate::{ensure_main, http_client, read_body_limited, url_encode};
+
+const KW_LYRIC_MAX_BYTES: usize = 8 * 1024 * 1024;
+const KW_LYRIC_MAX_INFLATED: u64 = 20 * 1024 * 1024;
 
 fn normalize_lyric_match(text: &str) -> String {
     text.chars()
@@ -425,11 +428,15 @@ fn decode_kw_lyric(raw: &[u8]) -> Result<String, String> {
         return Ok(String::new());
     }
     let split = find_bytes(raw, b"\r\n\r\n").ok_or_else(|| "歌词数据缺少分隔符".to_string())?;
-    let mut decoder = ZlibDecoder::new(&raw[split + 4..]);
+    // 限制解压后的输出，避免压缩炸弹把小响应放大到占满内存
+    let mut decoder = ZlibDecoder::new(&raw[split + 4..]).take(KW_LYRIC_MAX_INFLATED + 1);
     let mut inflated = Vec::new();
     decoder
         .read_to_end(&mut inflated)
         .map_err(|err| format!("歌词解压失败：{err}"))?;
+    if inflated.len() as u64 > KW_LYRIC_MAX_INFLATED {
+        return Err("歌词内容过大".to_string());
+    }
 
     let encoded = BASE64
         .decode(&inflated)
@@ -553,7 +560,7 @@ pub async fn get_kw_lyric(window: tauri::Window, songmid: String) -> Result<Valu
         .map_err(|err| format!("歌词请求失败：{err}"))?
         .error_for_status()
         .map_err(|err| format!("歌词请求失败：HTTP {err}"))?;
-    let raw = response.bytes().await.map_err(|err| err.to_string())?;
+    let raw = read_body_limited(response, KW_LYRIC_MAX_BYTES).await?;
     let lrc_text = decode_kw_lyric(&raw)?;
     parse_kw_lrc(&lrc_text)
 }

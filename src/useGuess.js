@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizeMatchText } from './match'
-import { friendlyError, guessTrackKey, saveJson, shuffleList, normalizeUrl } from './utils'
+import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl } from './utils'
 import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
 import guessCover3 from './assets/guess-cover-jay.jpg'
@@ -269,7 +269,7 @@ export function useGuess(options = {}) {
   }
 
   async function resolveGuessCover(track) {
-    const cached = extras.value[track.id]?.cover
+    const cached = extras.value[resolvedKey(track)]?.cover
     if (cached) return cached
     let url = ''
     if (track.source === 'kw' && track.songmid) {

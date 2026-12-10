@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import Sortable from 'sortablejs'
 import { cleanMatchName, normalizeMatchText, pickFallbackTrack, searchSuggestionScore, splitSingers } from './match'
-import { formatTime, friendlyError, normalizeMusicUrl, pickQuality, saveJson } from './utils'
+import { formatTime, friendlyError, normalizeMusicUrl, pickQuality, resolvedKey, saveJson } from './utils'
 // 常见歌曲/歌手库：100 位华语经典歌手的热门曲
 import commonMusic from './assets/common-music.json'
 import { useLocalMusic } from './useLocalMusic'
@@ -313,12 +313,14 @@ function closeSyncModal() {
 async function saveSyncConfig() {
   const config = draftSyncConfig()
   if (!config) return
-  syncConfig.value = config
+  const previous = syncConfig.value
   try {
     await invoke('save_sync_config', config)
+    syncConfig.value = config
     syncModalOpen.value = false
     syncStatus.value = '已保存'
   } catch (e) {
+    syncConfig.value = previous
     syncStatus.value = '保存失败：' + friendlyError(e)
   }
 }
@@ -408,8 +410,16 @@ async function restoreFromCloud() {
       if (!valid) throw new Error('备份内容格式不正确')
       entries.push([key, value])
     }
+    const previous = entries.map(([key]) => [key, localStorage.getItem(key)])
     for (const [key, value] of entries) {
-      localStorage.setItem(key, JSON.stringify(value))
+      if (!saveJson(key, value)) {
+        // 恢复失败时回滚已写入的键，避免本地数据处于半新半旧状态
+        for (const [savedKey, raw] of previous) {
+          if (raw === null) localStorage.removeItem(savedKey)
+          else localStorage.setItem(savedKey, raw)
+        }
+        throw new Error('本地存储空间不足，恢复已取消')
+      }
     }
     // 重载后回到设置页，避免跳回首页
     try { sessionStorage.setItem('any-music-restore-done', '1') } catch (_) {}
@@ -487,7 +497,8 @@ function reportUnhandled(reason) {
   void invoke('debug_log', { text: `UNHANDLED ${name} ${text}` }).catch(() => {})
   if (globalErrorNotified) return
   globalErrorNotified = true
-  error.value = '运行出现异常，详情已写入日志'
+  // main.js 已把具体错误通过 app-error 送入 error，这里只作兜底，不覆盖已有信息
+  if (!error.value) error.value = '运行出现异常，详情已写入日志'
 }
 function onUnhandledRejection(event) {
   reportUnhandled(event?.reason)
@@ -974,7 +985,7 @@ watch(
   [
     currentCover,
     () => displayTrack.value?.id,
-    () => Boolean(extras.value[displayTrack.value?.id]),
+    () => Boolean(extras.value[resolvedKey(displayTrack.value)]),
     () => settings.value.coverBackground,
   ],
   () => {
@@ -992,7 +1003,7 @@ watch(
     }
     if (!cover) {
       // 新封面还在加载时保留上一首的颜色；确认没有封面才回到默认色
-      if (extras.value[track.id]) bgColor.value = DEFAULT_BG
+      if (extras.value[resolvedKey(track)]) bgColor.value = DEFAULT_BG
       return
     }
     const seq = ++bgColorSeq
@@ -1193,6 +1204,7 @@ async function waitForSource(meta) {
     }
     await new Promise(resolve => setTimeout(resolve, 50))
   }
+  sourceResult.value = '音源加载超时，请检查脚本或重试'
   return false
 }
 
@@ -1821,7 +1833,7 @@ async function testSource() {
                       v-else-if="item.status === 'waiting' || item.status === 'downloading'"
                       class="download-action"
                       type="button"
-                      @click.stop="cancelDownload(item.id)"
+                      @click.stop="cancelDownload(item)"
                       @dblclick.stop
                     >取消</button>
                     <button
@@ -1838,7 +1850,7 @@ async function testSource() {
                       class="download-remove"
                       type="button"
                       aria-label="移除记录"
-                      @click.stop="removeDownload(item.id)"
+                      @click.stop="removeDownload(item)"
                       @dblclick.stop
                     >
                       <svg class="icon" viewBox="0 0 212.982 212.982" aria-hidden="true"><use href="#icon-delete" /></svg>
@@ -1909,7 +1921,7 @@ async function testSource() {
             alt=""
             referrerpolicy="no-referrer"
             @click="toggleLyricFull()"
-            @error="onCoverError(displayTrack?.id, currentCover)"
+            @error="onCoverError(displayTrack, currentCover)"
           />
           <div v-else class="cover cover-btn placeholder" @click="toggleLyricFull()">♪</div>
           <div class="playing-info">
@@ -2048,7 +2060,7 @@ async function testSource() {
             :src="currentCover"
             alt=""
             referrerpolicy="no-referrer"
-            @error="onCoverError(displayTrack?.id, currentCover)"
+            @error="onCoverError(displayTrack, currentCover)"
           />
           <div v-else class="disc-cover placeholder">♪</div>
         </div>

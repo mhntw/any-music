@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { saveJson } from './utils'
+import { sameTrack, saveJson } from './utils'
 
 // 收藏、最近播放、搜索历史：本地列表的读写与持久化。
 // 播放队列与搜索入口由 App.vue 注入，避免耦合具体的播放实现。
@@ -34,18 +34,18 @@ export function useLibrary(options = {}) {
     saveJson(favoritesKey, favorites.value)
   }
   function isFavorite(track) {
-    return favorites.value.some(item => item.id === track?.id)
+    return favorites.value.some(item => sameTrack(item, track))
   }
   function toggleFavorite(track) {
     if (!track) return
-    const index = favorites.value.findIndex(item => item.id === track.id)
+    const index = favorites.value.findIndex(item => sameTrack(item, track))
     // 正在从“我的列表”播放时，增删会改变下标，需要同步保持当前歌曲不变
     const playingFromFav = playingList.value === favorites.value
     const cur = current.value
     if (index >= 0) favorites.value.splice(index, 1)
     else favorites.value.push({ ...track })
     if (playingFromFav && index >= 0) {
-      if (cur?.id === track.id) currentIndex.value = -1
+      if (sameTrack(cur, track)) currentIndex.value = -1
       else if (cur && index < currentIndex.value) currentIndex.value -= 1
     }
     saveFavorites()

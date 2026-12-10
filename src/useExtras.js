@@ -4,6 +4,7 @@ import {
   normalizeLyric,
   normalizeUrl,
   pruneCache,
+  resolvedKey,
 } from './utils.js'
 import { biliMatchKeywords, intervalSeconds, splitSingers } from './match.js'
 
@@ -56,19 +57,20 @@ export function createExtrasLoader({ extras, current, lastTrack, getActiveId }) 
 
   function fetchExtras(track) {
     if (!track) return Promise.resolve()
-    const id = track.id
-    if (extras.value[id]) return Promise.resolve()
-    const failedAt = extrasFailedAt.get(id)
+    // 不同音源可能有相同数字 id，缓存键必须带上来源
+    const key = resolvedKey(track)
+    if (extras.value[key]) return Promise.resolve()
+    const failedAt = extrasFailedAt.get(key)
     if (failedAt && Date.now() - failedAt < EXTRAS_FAIL_TTL) return Promise.resolve()
-    const running = extrasLoading.get(id)
+    const running = extrasLoading.get(key)
     if (running) return running
-    const task = loadExtras(track).finally(() => extrasLoading.delete(id))
-    extrasLoading.set(id, task)
+    const task = loadExtras(track).finally(() => extrasLoading.delete(key))
+    extrasLoading.set(key, task)
     return task
   }
 
   async function loadExtras(track) {
-    const id = track.id
+    const key = resolvedKey(track)
     let cover = normalizeUrl(track.img)
     let lyric = ''
 
@@ -122,21 +124,21 @@ export function createExtrasLoader({ extras, current, lastTrack, getActiveId }) 
       } catch (_) {}
     }
 
-    extras.value[id] = { cover, lyric }
+    extras.value[key] = { cover, lyric }
     // 两者都没拿到通常是临时失败（网络/代理），短时间跳过，避免重复请求
     if (!cover && !lyric) {
-      delete extras.value[id]
-      extrasFailedAt.set(id, Date.now())
+      delete extras.value[key]
+      extrasFailedAt.set(key, Date.now())
       if (extrasFailedAt.size > EXTRAS_FAIL_LIMIT) {
         extrasFailedAt.delete(extrasFailedAt.keys().next().value)
       }
     } else {
-      extrasFailedAt.delete(id)
+      extrasFailedAt.delete(key)
     }
-    pruneCache(extras.value, SESSION_CACHE_LIMIT, [current.value?.id, lastTrack.value?.id].filter(Boolean))
+    pruneCache(extras.value, SESSION_CACHE_LIMIT, [current.value, lastTrack.value].map(resolvedKey))
     if (track.source === 'bili') {
       void invoke('debug_log', {
-        text: `BILI_EXTRA id=${id} img=${track.img || '<none>'} cover=${cover || '<none>'} lyric=${lyric ? 'yes' : 'no'}`,
+        text: `BILI_EXTRA id=${track.id} img=${track.img || '<none>'} cover=${cover || '<none>'} lyric=${lyric ? 'yes' : 'no'}`,
       })
     }
   }

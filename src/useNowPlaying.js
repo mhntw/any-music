@@ -23,7 +23,7 @@ export function useNowPlaying(options = {}) {
     updateSetting,
   } = options
 
-  const currentExtras = computed(() => extras.value[displayTrack.value?.id] ?? { cover: '', lyric: '' })
+  const currentExtras = computed(() => extras.value[resolvedKey(displayTrack.value)] ?? { cover: '', lyric: '' })
   const currentCover = computed(() => currentExtras.value.cover || '')
   const currentFallbackInfo = computed(() => biliFallbackInfo.value[resolvedKey(displayTrack.value)] || null)
   // 播放条上的来源标记；B 站兜底时改用更详细的视频信息
@@ -61,12 +61,13 @@ export function useNowPlaying(options = {}) {
     if (active?.scrollIntoView) active.scrollIntoView({ block: 'center', behavior: 'smooth' })
   })
 
-  function clearCover(id) {
-    if (extras.value[id]) extras.value[id].cover = ''
+  function clearCover(track) {
+    const key = resolvedKey(track)
+    if (extras.value[key]) extras.value[key].cover = ''
   }
-  function onCoverError(id, url) {
-    void invoke('debug_log', { text: `COVER_ERROR id=${id} url=${url}` })
-    clearCover(id)
+  function onCoverError(track, url) {
+    void invoke('debug_log', { text: `COVER_ERROR id=${track?.id} url=${url}` })
+    clearCover(track)
   }
 
   return {

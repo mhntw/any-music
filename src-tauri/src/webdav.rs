@@ -102,11 +102,8 @@ pub async fn webdav_test(
         .map_err(|err| format!("连接失败：{err}"))?;
     match response.status().as_u16() {
         200 | 207 => {
-            let text = response
-                .text()
-                .await
-                .unwrap_or_default()
-                .to_ascii_lowercase();
+            let bytes = read_body_limited(response, 10_000_000).await?;
+            let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
             if text.contains("any-music-backup.json") {
                 Ok("连接成功，云端已有备份".to_string())
             } else {
@@ -138,10 +135,9 @@ async fn webdav_verify(
             response.status().as_u16()
         ));
     }
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format!("上传后校验失败：{err}"))?;
+    let bytes = read_body_limited(response, 10_000_000).await?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "上传后校验失败：云端返回的不是有效文本".to_string())?;
     let parsed: Value = serde_json::from_str(&text)
         .map_err(|_| "上传后校验失败：云端返回的不是有效备份内容".to_string())?;
     let marker = parsed.get("app").and_then(Value::as_str);

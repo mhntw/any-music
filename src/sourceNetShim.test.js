@@ -6,7 +6,7 @@ import { WORKER_NET } from './sourceNetShim.js'
 
 function response(body, extra) {
   return Object.assign(
-    { statusCode: 200, statusMessage: 'OK', headers: {}, bytes: body.length, body, raw: [] },
+    { statusCode: 200, statusMessage: 'OK', headers: {}, body, raw: [] },
     extra || {},
   )
 }
@@ -14,7 +14,6 @@ function response(body, extra) {
 // 在独立作用域里跑一遍 Worker 网络层，self 用桩对象代替
 function load(invokeImpl) {
   const calls = []
-  const messages = []
   const self = {
     __TAURI_INTERNALS__: {
       invoke(cmd, args) {
@@ -22,13 +21,12 @@ function load(invokeImpl) {
         return Promise.resolve(invokeImpl(cmd, args))
       },
     },
-    postMessage(message) {
-      messages.push(message)
-    },
+    // importScripts 的失败分支会用到，测试里留空实现即可
+    postMessage() {},
     navigator: {},
   }
   new Function('self', WORKER_NET)(self)
-  return { self, calls, messages }
+  return { self, calls }
 }
 
 test('fetch 改走 lx_request 并还原响应', async () => {

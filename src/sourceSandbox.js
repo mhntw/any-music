@@ -5,7 +5,7 @@
 // 网络同样不放行：Worker 里的 fetch / XMLHttpRequest / importScripts 全部改道到
 // Rust 的 lx_request，由它统一做 @connect 校验、内网地址拦截与体积/超时限制。
 import { invoke } from '@tauri-apps/api/core'
-// 与桌面沙箱共用同一份 lx.js，保证两端音源 API 行为一致
+// 音源 API 实现只此一份，桌面与 Android 加载同一份 lx.js
 import lxSource from '../src-tauri/bridge/lx.js?raw'
 // 网络出口改造层（fetch / XHR / importScripts 统一走 lx_request）
 import { WORKER_NET } from './sourceNetShim.js'

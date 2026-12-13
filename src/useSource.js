@@ -306,7 +306,6 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
   }
 
   return {
-    sourceInfo,
     sourceResult,
     apiList,
     sourceUpdates,
@@ -318,16 +317,12 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
     pendingRemoveId,
     sourceStatusLabel,
     refreshSourceError,
-    waitForSource,
     loadSources,
-    activateApi,
     toggleApi,
     importOnline,
     checkSourceUpdates,
     checkSourceUpdatesManually,
     applySourceUpdate,
     requestRemoveApi,
-    removeApi,
-    testSource,
   }
 }

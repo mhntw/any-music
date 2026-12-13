@@ -65,7 +65,6 @@ object PlaybackSession {
     this.album = album
     this.durationMs = durationMs.coerceAtLeast(0)
     publishMetadata()
-    publishState()
   }
 
   /** 控件点击来自 binder 线程，统一切回主线程再执行页面脚本 */

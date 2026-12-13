@@ -66,7 +66,8 @@ pub(crate) fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> 
     Ok(client)
 }
 
-/// 敏感命令只允许主窗口调用，避免沙箱里的第三方音源脚本直接使用
+/// 敏感命令只允许主窗口调用：音源脚本跑在主 WebView 的 Worker 里，拿不到 Tauri IPC，
+/// 只能由主页面按命令白名单转发（src/sourceSandbox.js），无法直接调用读文件、下载等命令。
 pub(crate) fn ensure_main(window: &tauri::Window) -> Result<(), String> {
     if window.label() == "main" {
         Ok(())
@@ -75,15 +76,9 @@ pub(crate) fn ensure_main(window: &tauri::Window) -> Result<(), String> {
     }
 }
 
-/// 音源桥命令只允许主页面调用：音源脚本跑在主 WebView 的 Worker 里，
-/// Worker 拿不到 Tauri IPC，只能由主页面按命令白名单转发（src/sourceSandbox.js），
-/// 脚本本身无法直接调用读文件、下载等敏感命令。
+/// 音源桥命令同样只允许主页面调用，与 ensure_main 共用同一套窗口校验。
 pub(crate) fn ensure_sandbox(window: &tauri::Window) -> Result<(), String> {
-    if window.label() == "main" {
-        Ok(())
-    } else {
-        Err("该操作仅允许在主窗口执行".to_string())
-    }
+    ensure_main(window)
 }
 
 pub(crate) fn url_encode(text: &str) -> String {
@@ -304,8 +299,8 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            // Android 上菜单栏图标与音源沙箱都不适用，app 参数只被桌面端分支使用
-            #[cfg(target_os = "android")]
+            // 菜单栏图标只在 macOS 创建，其他平台显式忽略 app 以免出现未使用告警
+            #[cfg(not(target_os = "macos"))]
             let _ = app;
             #[cfg(target_os = "macos")]
             {

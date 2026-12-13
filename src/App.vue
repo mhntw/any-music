@@ -31,8 +31,8 @@ const IS_ANDROID = navigator.userAgent.includes('Android')
 if (navigator.userAgent.includes('Macintosh')) {
   document.documentElement.dataset.os = 'macos'
 }
-// Android 只有一个 WebView：音源脚本改在主 WebView 的 Worker 里运行，
-// 界面据此只隐藏依赖桌面文件系统的入口（本地音乐、下载管理）
+// Android 只有一个 WebView：音源脚本改在主 WebView 的 Worker 里运行。
+// 界面据此标记平台，隐藏侧栏、下载/评论/右键菜单等桌面专属入口；具体位置由 CSS 与各组件判断。
 if (IS_ANDROID) {
   document.documentElement.dataset.os = 'android'
 }

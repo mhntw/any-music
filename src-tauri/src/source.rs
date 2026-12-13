@@ -192,21 +192,18 @@ fn is_public_address(ip: IpAddr) -> bool {
 /// 解析并校验域名对应的全部 IP，返回已校验的地址。
 /// 调用方必须把这些地址固定进 reqwest 的解析结果（resolve_to_addrs），
 /// 否则校验通过后 DNS 重绑定仍可让实际连接落到内网地址。
-fn public_socket_addrs(host: &str) -> Result<Vec<SocketAddr>, String> {
+fn public_socket_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     let host = host.trim().trim_end_matches('.');
-    if host.is_empty()
-        || host.eq_ignore_ascii_case("localhost")
-        || host.ends_with(".localhost")
-    {
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
         return Err("禁止访问内网或本机地址".to_string());
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
         if !is_public_address(ip) {
             return Err("禁止访问内网或本机地址".to_string());
         }
-        return Ok(vec![SocketAddr::new(ip, 0)]);
+        return Ok(vec![SocketAddr::new(ip, port)]);
     }
-    let addresses: Vec<SocketAddr> = (host, 80)
+    let addresses: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|err| format!("域名解析失败：{err}"))?
         .collect();
@@ -238,8 +235,13 @@ fn validate_lx_target(url: &Url, connect: &[String]) -> Result<(String, Vec<Sock
     if !connect_allowed(&host, connect) {
         return Err(format!("音源未声明该域名访问权：{host}"));
     }
-    let addrs = public_socket_addrs(&host)
-        .map_err(|_| format!("禁止访问内网或本机地址：{host}"))?;
+    // 固定地址时必须带上协议对应的端口：reqwest 只会替换端口为 0 的解析结果，
+    // 若这里写成 80，HTTPS 请求会被连到 80 端口，握手直接失败
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "请求地址缺少端口".to_string())?;
+    let addrs =
+        public_socket_addrs(&host, port).map_err(|_| format!("禁止访问内网或本机地址：{host}"))?;
     Ok((host, addrs))
 }
 
@@ -567,10 +569,10 @@ pub fn get_saved_source(
 }
 
 fn eval_in_sandbox(app: &tauri::AppHandle, script: &str) -> Result<(), String> {
-    let sandbox = app
-        .get_webview_window("sandbox")
-        .ok_or_else(|| "沙箱窗口不存在".to_string())?;
-    sandbox.eval(script).map_err(|err| err.to_string())
+    // 音源脚本统一跑在主 WebView 的 Worker 里（见 src/sourceSandbox.js），
+    // 这里通过事件把待执行脚本交给前端，再转交给 Worker
+    app.emit("source://eval", script)
+        .map_err(|err| err.to_string())
 }
 
 fn parse_script_meta(code: &str) -> Value {
@@ -906,6 +908,20 @@ pub fn lx_ready(
 pub fn get_api_list(window: tauri::Window, app: tauri::AppHandle) -> Result<Vec<Value>, String> {
     ensure_main(&window)?;
     Ok(api_list(&app))
+}
+
+/// 前端重建音源 Worker 前调用：把沙箱标记为未就绪，
+/// 之后的 set_api 会写入 pending_code，等新 Worker 的 lx_ready 再执行，
+/// 避免脚本死循环把旧 Worker 卡死后无法恢复。
+#[tauri::command]
+pub fn lx_sandbox_restarting(
+    window: tauri::Window,
+    state: State<'_, SourceState>,
+) -> Result<(), String> {
+    ensure_sandbox(&window)?;
+    state.ready.store(false, Ordering::SeqCst);
+    state.waiters.lock().unwrap().clear();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1261,6 +1277,19 @@ mod tests {
         assert!(is_public_address(IpAddr::V4(Ipv4Addr::new(
             114, 114, 114, 114
         ))));
+    }
+
+    #[test]
+    fn pinned_address_keeps_scheme_port() {
+        // 固定解析结果时必须带协议端口，否则 HTTPS 会被连到 80 端口
+        let url = Url::parse("https://114.114.114.114/a").unwrap();
+        let (host, addrs) = validate_lx_target(&url, &[]).unwrap();
+        assert_eq!(host, "114.114.114.114");
+        assert_eq!(addrs[0].port(), 443);
+
+        let url = Url::parse("http://114.114.114.114:8080/a").unwrap();
+        let (_, addrs) = validate_lx_target(&url, &[]).unwrap();
+        assert_eq!(addrs[0].port(), 8080);
     }
 
     #[test]

@@ -15,9 +15,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "cookies", "blocking"] }
 tiny_http = "0.12"
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 md-5 = "0.10"
@@ -26,3 +26,14 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 lofty = "0.25.5"
 sha2 = "0.10"
+
+# reqwest 在 Android 上不能用 native-tls（需要 OpenSSL），改用 rustls；
+# 桌面端保持 native-tls，继续使用系统证书与代理设置。
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "blocking", "rustls-tls"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version = "0.12", features = ["json", "cookies", "blocking"] }
+# 桌面端独有：重复启动时聚焦已有窗口、记住窗口大小与位置
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"

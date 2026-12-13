@@ -1,0 +1,7 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Base application theme. -->
+    <style name="Theme.anymusic" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- 窗口底色固定为应用深色背景，状态栏/导航栏留白处不会闪白 -->
+        <item name="android:windowBackground">@color/app_background</item>
+    </style>
+</resources>

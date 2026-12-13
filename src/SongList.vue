@@ -7,8 +7,27 @@ defineProps({
   singerLink: { type: Boolean, default: false },
   // 是否显示 B 站来源标签（搜索结果页使用）
   showSourceTag: { type: Boolean, default: false },
+  // 已失效的曲目 id 集合（本地列表传入），仅用于标记，不影响播放逻辑
+  missing: { type: Object, default: () => new Set() },
 })
-defineEmits(['play', 'menu', 'singer'])
+const emit = defineEmits(['play', 'menu', 'singer'])
+
+// Android 触屏没有双击习惯，单击整行即播放；桌面（含带触摸屏的笔记本）仍保留双击，
+// 避免点一下就误切歌。注意：Android WebView 里 (pointer: coarse) 可能是 false，
+// 所以这里用 UA 判断，不用媒体查询
+const isAndroidTouch = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+let lastClickAt = 0
+function onRowClick(track) {
+  if (!isAndroidTouch) return
+  // 连点第二下会紧跟着再触发 dblclick，这里做一次去重
+  const now = Date.now()
+  if (now - lastClickAt < 400) return
+  lastClickAt = now
+  emit('play', track)
+}
+function onRowDblClick(track) {
+  if (!isAndroidTouch) emit('play', track)
+}
 </script>
 
 <template>
@@ -24,14 +43,17 @@ defineEmits(['play', 'menu', 'singer'])
       v-for="(track, index) in tracks"
       :key="`${track.source}:${track.id}`"
       class="track song-row"
-      :class="{ active: current && current.source === track.source && current.id === track.id }"
-      @dblclick="$emit('play', track)"
+      :class="{ active: current && current.source === track.source && current.id === track.id, missing: missing.has(track.id) }"
+      :title="missing.has(track.id) ? '文件已不在原位置，可从右键菜单从列表移除' : null"
+      @click="onRowClick(track)"
+      @dblclick="onRowDblClick(track)"
       @contextmenu.prevent.stop="$emit('menu', $event, track)"
     >
       <span class="col-index">{{ index + 1 }}</span>
       <span class="col-name">
         <span class="name-text">{{ track.name }}</span>
         <span v-if="showSourceTag && track.source === 'bili'" class="source-tag">B站</span>
+        <span v-if="missing.has(track.id)" class="source-tag missing-tag">文件缺失</span>
       </span>
       <span
         v-if="singerLink"

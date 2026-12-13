@@ -13,7 +13,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
+use tauri_plugin_opener::OpenerExt;
 
 use crate::source::trace_lx;
 
@@ -74,12 +75,14 @@ pub(crate) fn ensure_main(window: &tauri::Window) -> Result<(), String> {
     }
 }
 
-/// 音源桥命令只允许隐藏沙箱窗口调用，主页面不能直接伪造音源回调
+/// 音源桥命令只允许主页面调用：音源脚本跑在主 WebView 的 Worker 里，
+/// Worker 拿不到 Tauri IPC，只能由主页面按命令白名单转发（src/sourceSandbox.js），
+/// 脚本本身无法直接调用读文件、下载等敏感命令。
 pub(crate) fn ensure_sandbox(window: &tauri::Window) -> Result<(), String> {
-    if window.label() == "sandbox" {
+    if window.label() == "main" {
         Ok(())
     } else {
-        Err("该操作仅允许在音源沙箱执行".to_string())
+        Err("该操作仅允许在主窗口执行".to_string())
     }
 }
 
@@ -168,16 +171,11 @@ fn open_external_url(window: tauri::Window, url: String) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("只能打开 http/https 链接".to_string());
     }
-    #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(&url).spawn();
-    #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", &url])
-        .spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(&url).spawn();
-    spawned
-        .map(|_| ())
+    // 用官方 opener 插件：桌面走系统默认浏览器，Android 走 Intent
+    window
+        .app_handle()
+        .opener()
+        .open_url(url, None::<&str>)
         .map_err(|err| format!("打开链接失败：{err}"))
 }
 
@@ -185,7 +183,20 @@ fn open_external_url(window: tauri::Window, url: String) -> Result<(), String> {
 #[tauri::command]
 fn reveal_path(window: tauri::Window, path: String) -> Result<(), String> {
     ensure_main(&window)?;
-    let file = std::path::Path::new(&path);
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        return Err("Android 版不支持在文件管理器中定位文件".to_string());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        reveal_path_desktop(&path)
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn reveal_path_desktop(path: &str) -> Result<(), String> {
+    let file = std::path::Path::new(path);
     if !file.is_file() {
         return Err("文件不存在，可能已被移动或删除".to_string());
     }
@@ -253,9 +264,24 @@ fn set_tray_title(
     Ok(())
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init());
+    // 桌面端独有：重复启动时聚焦已有窗口（macOS 关窗只隐藏，需要能重新唤出），
+    // 退出时记住窗口大小与位置；Android 没有多实例和窗口尺寸的概念
+    #[cfg(not(target_os = "android"))]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().build());
+    let builder = builder
         .manage(source::SourceState::default())
         .manage(download::DownloadCancelState::default())
         .on_window_event(|window, event| {
@@ -278,6 +304,9 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // Android 上菜单栏图标与音源沙箱都不适用，app 参数只被桌面端分支使用
+            #[cfg(target_os = "android")]
+            let _ = app;
             #[cfg(target_os = "macos")]
             {
                 use tauri::image::Image;
@@ -285,8 +314,7 @@ pub fn run() {
                 // 菜单栏图标使用透明底音符，模板模式会自动适配深色/浅色菜单栏
                 let icon = Image::from_bytes(include_bytes!("../icons/source.png"))?;
                 TrayIconBuilder::with_id("lyric-tray")
-                    .icon(icon)
-                    .icon_as_template(true)
+                    .icon_templated(icon)
                     .tooltip("Any Music")
                     .show_menu_on_left_click(false)
                     .on_tray_icon_event(|tray, event| {
@@ -310,10 +338,6 @@ pub fn run() {
                     let _ = tray.set_visible(false);
                 }
             }
-            WebviewWindowBuilder::new(app, "sandbox", WebviewUrl::App("sandbox.html".into()))
-                .visible(false)
-                .initialization_script(include_str!("../bridge/lx.js"))
-                .build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -326,6 +350,8 @@ pub fn run() {
             download::download_music,
             download::cancel_download,
             local::read_local_music,
+            local::scan_local_folder,
+            local::check_local_paths,
             local::get_local_media,
             local::allow_local_file,
             fetch_source,
@@ -351,6 +377,7 @@ pub fn run() {
             source::lx_error,
             source::get_source_error,
             source::lx_ready,
+            source::lx_sandbox_restarting,
             source::lx_result,
             source::lx_zlib,
             source::inspect_source,

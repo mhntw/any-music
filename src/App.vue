@@ -1,12 +1,11 @@
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { computed, reactive, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { ask } from '@tauri-apps/plugin-dialog'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import Sortable from 'sortablejs'
-import { cleanMatchName, normalizeMatchText, pickFallbackTrack, searchSuggestionScore, splitSingers } from './match'
-import { formatTime, friendlyError, normalizeMusicUrl, pickQuality, resolvedKey, saveJson } from './utils'
+import { cleanMatchName, intervalSeconds, normalizeMatchText, pickFallbackTrack, searchSuggestionScore, splitSingers } from './match'
+import { formatTime, friendlyError, resolvedKey, saveJson } from './utils'
 // 常见歌曲/歌手库：100 位华语经典歌手的热门曲
 import commonMusic from './assets/common-music.json'
 import { useLocalMusic } from './useLocalMusic'
@@ -19,13 +18,23 @@ import { useNowPlaying } from './useNowPlaying'
 import { useComments } from './useComments'
 import SongList from './SongList.vue'
 import SettingPage from './SettingPage.vue'
+import { createSourceSandbox } from './sourceSandbox'
+import { useSource } from './useSource'
 
 // 由 vite define 注入，取打包时 package.json 的版本号
 const appVersion = __APP_VERSION__
 
+// Android 是简化版：不提供本地音乐与下载管理（依赖桌面文件系统）
+const IS_ANDROID = navigator.userAgent.includes('Android')
+
 // macOS 用透明标题栏，红绿灯浮在内容上方；其他系统保留原生标题栏，不需要额外留白
 if (navigator.userAgent.includes('Macintosh')) {
   document.documentElement.dataset.os = 'macos'
+}
+// Android 只有一个 WebView：音源脚本改在主 WebView 的 Worker 里运行，
+// 界面据此只隐藏依赖桌面文件系统的入口（本地音乐、下载管理）
+if (IS_ANDROID) {
+  document.documentElement.dataset.os = 'android'
 }
 
 // 内置常见歌曲/歌手库（热门榜单快照），用于离线搜索联想
@@ -64,19 +73,68 @@ const displayError = computed(() => {
   }
   return text
 })
-const sourceInfo = ref(null)
-const sourceResult = ref('')
-const apiList = ref([])
-// 在线导入音源的可更新状态：{ id, name, version }
-const sourceUpdates = ref([])
-const updatingSourceId = ref('')
-const checkingSourceUpdates = ref(false)
-const pendingSourceUpdates = new Map()
-const SOURCE_UPDATE_CHECK_AT = 'any-music-source-update-at'
-let sourceUpdateChecking = false
-const activeId = ref(null)
+// 音源管理（列表、启停、在线导入、更新检查、解析测试）独立成 composable；
+// 与播放链路的耦合通过回调传入，避免反向依赖 usePlayer
+const {
+  sourceResult,
+  apiList,
+  sourceUpdates,
+  updatingSourceId,
+  checkingSourceUpdates,
+  activeId,
+  onlineUrl,
+  importingOnline,
+  pendingRemoveId,
+  sourceStatusLabel,
+  refreshSourceError,
+  loadSources,
+  toggleApi,
+  importOnline,
+  checkSourceUpdates,
+  checkSourceUpdatesManually,
+  applySourceUpdate,
+  requestRemoveApi,
+} = useSource({
+  getTrack: () => current.value || displayTrack.value,
+  clearResolved: () => {
+    resolvedUrls.value = {}
+  },
+  resetHealth: () => resetSourceHealth(),
+  clearBiliFallback: () => {
+    biliFallbackInfo.value = {}
+  },
+  showError: text => {
+    error.value = text
+  },
+  restartSandbox: restartSourceSandbox,
+})
+// 设置页只读视图 + 操作集合：把音源相关的一堆 prop 收成两个对象传给 SourceSettings
+const sourceView = reactive({
+  list: apiList,
+  activeId,
+  pendingRemoveId,
+  statusLabel: sourceStatusLabel,
+  updates: sourceUpdates,
+  updatingId: updatingSourceId,
+  checkingUpdates: checkingSourceUpdates,
+  onlineUrl,
+  importing: importingOnline,
+  result: sourceResult,
+})
+const sourceActions = {
+  toggle: toggleApi,
+  remove: requestRemoveApi,
+  importSource: importOnline,
+  applyUpdate: applySourceUpdate,
+  check: checkSourceUpdatesManually,
+  setOnlineUrl: value => {
+    onlineUrl.value = value
+  },
+}
 const lyricFull = ref(false)
 const queueOpen = ref(false)
+// 窄屏（移动端）下侧栏收成抽屉，由顶栏按钮开关
+const navOpen = ref(false)
 // 队列抽屉按需渲染，拖拽实例在打开后才挂载
 const queueListEl = ref(null)
 const queueDragOut = ref(false)
@@ -128,6 +186,11 @@ function loadSettings() {
     settings.value.showLocal = false
   }
   if (typeof settings.value.showDownloads !== 'boolean') {
+    settings.value.showDownloads = false
+  }
+  // Android 版不提供本地音乐与下载管理，云端同步下来的开关也一并忽略
+  if (IS_ANDROID) {
+    settings.value.showLocal = false
     settings.value.showDownloads = false
   }
   // 音量限制在 0~1，兼容旧版本没有该字段的设置
@@ -229,6 +292,12 @@ function openSearch() {
   activeNav.value = 'search'
   resetToHome()
   nextTick(() => searchInput.value?.focus())
+}
+
+// Android 极简版没有侧栏，顶栏按钮回到搜索主页（不主动弹出键盘）
+function goHome() {
+  activeNav.value = 'search'
+  resetToHome()
 }
 
 // 侧栏的四个列表入口：统一切到“我的列表”页并选中对应 tab
@@ -432,9 +501,65 @@ async function restoreFromCloud() {
 }
 
 // 本地音乐：列表持久化、导入与清空独立成 composable
-const { localTracks, importLocalMusic, clearLocalTracks } = useLocalMusic(message => {
+const { localTracks, localImportMode, missingPaths, importLocalMusic, importLocalFolder, checkLocalMissing, clearLocalTracks, removeLocalTrack, removeMissingTracks } = useLocalMusic(message => {
   error.value = message
 })
+
+// 本地列表的搜索与排序只派生展示结果，不改动 localTracks 本身
+const localQuery = ref('')
+const localSort = ref('default')
+const localView = computed(() => {
+  const query = localQuery.value.trim().toLowerCase()
+  const list = query
+    ? localTracks.value.filter(item =>
+        [item.name, item.singer, item.albumName].some(value =>
+          String(value || '').toLowerCase().includes(query),
+        ),
+      )
+    : localTracks.value
+  if (localSort.value === 'default') return list
+  const sorted = list.slice()
+  if (localSort.value === 'duration') {
+    sorted.sort((a, b) => intervalSeconds(a.interval) - intervalSeconds(b.interval))
+  } else {
+    const key = localSort.value === 'album' ? 'albumName' : localSort.value
+    sorted.sort((a, b) => String(a[key] || '').localeCompare(String(b[key] || ''), 'zh-CN'))
+  }
+  return sorted
+})
+
+// 缺失路径转成与本地曲目 id 一致的集合，供列表标记使用
+const localMissingIds = computed(() => new Set(missingPaths.value.map(path => `local:${path}`)))
+// 每次进入本地列表时检查一次，切走再回来会刷新失效状态
+const localVisible = computed(() => activeNav.value === 'favorite' && listTab.value === 'local')
+watch(localVisible, visible => {
+  if (visible) void checkLocalMissing()
+}, { immediate: true })
+
+// 文件夹导入的结果只在本地列表旁提示，不占用全局错误条
+const localResult = ref('')
+
+function clearLocalList() {
+  clearLocalTracks()
+  localQuery.value = ''
+  localSort.value = 'default'
+  localResult.value = ''
+}
+
+function removeMissingLocal() {
+  const count = removeMissingTracks()
+  if (count > 0) localResult.value = `已移除 ${count} 首缺失记录`
+}
+
+async function importLocalFolderWithResult() {
+  localResult.value = ''
+  const summary = await importLocalFolder()
+  if (!summary) return
+  const parts = [`新增 ${summary.added} 首`]
+  if (summary.duplicates) parts.push(`跳过 ${summary.duplicates} 首重复`)
+  if (summary.truncated) parts.push('文件较多，仅导入前 20000 首')
+  localResult.value = `文件夹导入完成：${parts.join('，')}`
+}
 
 function onLyricEscape(event) {
   if (event.key !== 'Escape') return
@@ -615,6 +740,48 @@ const {
   isGuessQueue: list => isGuessQueueList(list),
   clearGuessQueue: () => clearGuessQueueState(),
 })
+
+// Android 原生桥：播放时启动前台服务（保活 + 通知栏），暂停时停止。
+// 音频焦点不用管：WebView 自己在开始出声时申请，被抢占时自动暂停媒体。
+// 通知栏/锁屏上的播放、上一首、下一首通过 __androidMediaCommand 回到播放器。
+if (IS_ANDROID) {
+  window.__androidMediaCommand = action => {
+    if (action === 'play' || action === 'pause' || action === 'play-pause') {
+      const wantPlay = action === 'play' || (action === 'play-pause' && !isPlaying.value)
+      if (wantPlay !== isPlaying.value) togglePlay()
+    } else if (action === 'next') {
+      skip(1)
+    } else if (action === 'prev') {
+      skip(-1)
+    }
+  }
+  watch(
+    isPlaying,
+    value => {
+      window.AndroidPlayback?.setPlaying?.(value, Math.round((currentTime.value || 0) * 1000))
+    },
+    { immediate: true },
+  )
+  watch(
+    () =>
+      [
+        displayTrack.value?.id,
+        displayTrack.value?.name,
+        displayTrack.value?.singer,
+        Math.round(duration.value || 0),
+      ].join('|'),
+    () => {
+      const track = displayTrack.value
+      window.AndroidPlayback?.setMetadata?.(
+        String(track?.name || 'Any Music'),
+        String(track?.singer || ''),
+        String(track?.album || ''),
+        Math.round((duration.value || 0) * 1000),
+      )
+    },
+    { immediate: true },
+  )
+}
 
 // 下载队列（并发控制、进度、持久化）独立成 composable
 const {
@@ -882,8 +1049,10 @@ watch(() => displayTrack.value?.id, () => {
 })
 
 // 切换页面时收起评论抽屉，避免面板停留在其他页面上
-watch(activeNav, () => {
+watch(activeNav, (nav) => {
   if (commentOpen.value) closeComments()
+  // 运行期音源报错不会主动弹提示，进设置页时补一次，便于排查脚本问题
+  if (nav === 'setting') void refreshSourceError()
 })
 
 // 进入全屏歌词时预取评论数，供封面下方的入口展示
@@ -1034,6 +1203,8 @@ const queueCtxEl = ref(null)
 function openCtxMenu(event, track) {
   event.preventDefault()
   event.stopPropagation()
+  // Android 极简版不提供右键菜单（触屏单击即播放）
+  if (IS_ANDROID) return
   ctxMenu.value = { x: event.clientX, y: event.clientY, track }
   nextTick(() => {
     const rect = ctxMenuEl.value?.getBoundingClientRect()
@@ -1080,6 +1251,11 @@ function ctxDownload() {
   const track = ctxMenu.value?.track
   closeCtxMenu()
   if (track) downloadTrack(track)
+}
+function ctxRemoveLocal() {
+  const track = ctxMenu.value?.track
+  closeCtxMenu()
+  if (track) removeLocalTrack(track)
 }
 
 // 切换左侧列表时回到顶部，避免沿用上一个列表的滚动位置
@@ -1166,6 +1342,64 @@ async function findKwFallback(track) {
   }
 }
 
+// 音源沙箱：先监听 Rust 下发的脚本，再启动 Worker，
+// 否则 Worker 就绪后立刻要执行的音源脚本可能在监听建立前丢掉
+let sourceSandbox = null
+let unlistenSourceEval = null
+async function startSourceSandbox() {
+  // 原生返回键先问页面要不要消费（见 MainActivity 的返回键回调）
+  if (IS_ANDROID) window.__androidBack = handleAndroidBack
+  try {
+    unlistenSourceEval = await listen('source://eval', event => {
+      sourceSandbox?.eval(String(event.payload ?? ''))
+    })
+    sourceSandbox = createSourceSandbox()
+  } catch (e) {
+    sourceResult.value = '音源沙箱启动失败：' + friendlyError(e)
+  }
+}
+
+// 重建 Worker：脚本死循环或内存爆掉后旧 Worker 不再响应，
+// 只有换一个执行环境才能恢复；切换/重新启用音源时调用
+async function restartSourceSandbox() {
+  // 先让 Rust 把沙箱标记为未就绪，之后的 set_api 会等新 Worker 的 lx_ready 再执行
+  try {
+    await invoke('lx_sandbox_restarting')
+  } catch (_) {}
+  sourceSandbox?.dispose()
+  sourceSandbox = createSourceSandbox()
+}
+
+// Android 返回键：先关最上层的界面，都没有才让原生退出应用，
+// 否则从设置页按返回会直接把 App 关掉
+function handleAndroidBack() {
+  if (updateAlert.value) {
+    updateAlert.value = null
+    return true
+  }
+  if (syncModalOpen.value) {
+    syncModalOpen.value = false
+    return true
+  }
+  if (commentOpen.value) {
+    closeComments()
+    return true
+  }
+  if (lyricFull.value) {
+    lyricFull.value = false
+    return true
+  }
+  if (queueOpen.value) {
+    queueOpen.value = false
+    return true
+  }
+  if (activeNav.value !== 'search' || searched.value) {
+    goHome()
+    return true
+  }
+  return false
+}
+
 onBeforeUnmount(() => {
   clearTimeout(bgColorTimer)
   clearTimeout(guessPrefetchTimer)
@@ -1184,31 +1418,17 @@ onBeforeUnmount(() => {
   window.removeEventListener('storage-write-failed', onStorageWriteFailed)
   if (unlistenDownload) unlistenDownload()
   if (unlistenUpdateAlert) unlistenUpdateAlert()
+  if (unlistenSourceEval) unlistenSourceEval()
+  delete window.__androidBack
+  delete window.__androidMediaCommand
+  window.AndroidPlayback?.setPlaying?.(false, 0)
+  sourceSandbox?.dispose()
+  sourceSandbox = null
 })
 
-async function waitForSource(meta) {
-  sourceInfo.value = { ...meta }
-  sourceResult.value = '音源正在加载…'
-  for (let i = 0; i < 60; i++) {
-    const initError = await invoke('get_source_error')
-    if (initError) {
-      sourceResult.value = '音源加载失败：' + initError
-      return false
-    }
-    const inited = await invoke('get_source_info')
-    if (inited) {
-      sourceInfo.value = { ...meta, ...inited }
-      // 初始化成功是正常状态，无需常驻提示
-      sourceResult.value = ''
-      return true
-    }
-    await new Promise(resolve => setTimeout(resolve, 50))
-  }
-  sourceResult.value = '音源加载超时，请检查脚本或重试'
-  return false
-}
-
 onMounted(async () => {
+  // 音源沙箱必须先于音源恢复启动，否则恢复的脚本没有执行环境
+  await startSourceSandbox()
   // 优先恢复完整队列；没有队列时退回上次播放的单曲
   if (!restoreQueue()) restoreLastTrack()
   void loadSyncConfig()
@@ -1226,12 +1446,7 @@ onMounted(async () => {
     if (activeNav.value === 'search' && !searched.value) prefetchGuessQueue()
   }, 1500)
   try {
-    apiList.value = await invoke('get_api_list')
-    const saved = await invoke('get_saved_source')
-    if (saved) {
-      activeId.value = saved.id
-      await waitForSource(saved)
-    }
+    await loadSources()
     // 音源可能在界面就绪前就发出了更新提示，启动后补取一次
     const pendingAlert = await invoke('get_update_alert').catch(() => null)
     if (pendingAlert) showSourceUpdateAlert(pendingAlert)
@@ -1242,243 +1457,10 @@ onMounted(async () => {
   }
 })
 
-async function activateApi(id) {
-  // 切换音源时取消可能残留的删除确认态
-  clearPendingRemove()
-  try {
-    const meta = await invoke('set_api', { id })
-    activeId.value = id
-    resolvedUrls.value = {}
-    // 换了音源就重置熔断计数，避免新音源被旧状态误伤
-    resetSourceHealth()
-    const ready = await waitForSource(meta)
-    // 切换并初始化成功后自动测试一次解析，让用户立刻看到新音源是否可用
-    if (ready) await testSource()
-  } catch (e) {
-    sourceResult.value = '切换音源失败：' + friendlyError(e)
-  }
-}
-
-// 点击已启用的音源可取消勾选：脚本保留，只停用当前音源
-async function toggleApi(id) {
-  if (activeId.value !== id) {
-    await activateApi(id)
-    return
-  }
-  clearPendingRemove()
-  try {
-    await invoke('deactivate_api')
-    activeId.value = null
-    sourceInfo.value = null
-    resolvedUrls.value = {}
-    resetSourceHealth()
-    sourceResult.value = '已停用音源'
-  } catch (e) {
-    sourceResult.value = '停用音源失败：' + friendlyError(e)
-  }
-}
-
-const onlineUrl = ref('')
-const importingOnline = ref(false)
-
-async function importOnline() {
-  const url = onlineUrl.value.trim()
-  if (!/^https?:\/\//.test(url)) {
-    sourceResult.value = '请输入以 http:// 或 https:// 开头的音源地址'
-    return
-  }
-  importingOnline.value = true
-  sourceResult.value = '正在下载音源…'
-  try {
-    const code = await invoke('fetch_source', { url })
-    if (!code.trim()) throw new Error('下载内容为空')
-    const name = url.split('/').pop()?.split('?')[0] || 'online-source'
-    const info = await invoke('inspect_source', { code })
-    const domains = Array.isArray(info?.connect) ? info.connect : []
-    const scope = domains.length ? domains.join('、') : '未声明 @connect（兼容模式：允许访问任意公网域名）'
-    const hash = String(info?.codeHash || '').slice(0, 12) || '未知'
-    const sameName = apiList.value.find(item => item.name === (info?.name || name))
-    const changed = sameName?.codeHash && sameName.codeHash !== info?.codeHash
-    const lines = [
-      `名称：${info?.name || name}`,
-      `版本：${info?.version || '未声明'}`,
-      `作者：${info?.author || '未声明'}`,
-      `访问域名：${scope}`,
-      `脚本哈希：${hash}${changed ? '（同名音源内容已变化）' : ''}`,
-      '',
-      '导入后该音源脚本会在隔离环境中运行，并按上面列出的域名联网。确认继续？',
-    ]
-    if (!(await ask(lines.join('\n'), { title: '确认导入音源', kind: 'info' }))) return
-    const result = await invoke('import_api', { code, name, sourceUrl: url })
-    apiList.value = result.apiList
-    onlineUrl.value = ''
-    await activateApi(result.apiInfo.id)
-  } catch (e) {
-    sourceResult.value = '在线导入失败：' + friendlyError(e)
-  } finally {
-    importingOnline.value = false
-  }
-}
-
-// 自动检查在线导入的音源是否有新脚本；不弹窗，只在音源名称后显示“可更新”
-async function checkSourceUpdates(force = false) {
-  if (sourceUpdateChecking) return
-  const targets = apiList.value.filter(item => item.sourceUrl)
-  if (!targets.length) return
-  if (!force) {
-    try {
-      const last = Number(localStorage.getItem(SOURCE_UPDATE_CHECK_AT) || 0)
-      if (Date.now() - last < 12 * 60 * 60 * 1000) return
-    } catch (_) {}
-  }
-  sourceUpdateChecking = true
-  checkingSourceUpdates.value = true
-  const updates = []
-  let checked = false
-  try {
-    for (const item of targets) {
-      try {
-        const code = await invoke('fetch_source', { url: item.sourceUrl })
-        const meta = await invoke('inspect_source', { code })
-        const hash = String(meta?.codeHash || '')
-        checked = true
-        if (!hash || hash === item.codeHash) continue
-        pendingSourceUpdates.set(item.id, { code })
-        updates.push({ id: item.id, name: meta?.name || item.name, version: meta?.version || '' })
-      } catch (_) {
-        // 单个音源检查失败不影响其他音源，下次启动再试
-      }
-    }
-  } finally {
-    sourceUpdates.value = updates
-    // 全部请求都失败时不记录时间，避免离线一次后 12 小时内不再检查
-    if (checked) {
-      try {
-        localStorage.setItem(SOURCE_UPDATE_CHECK_AT, String(Date.now()))
-      } catch (_) {}
-    }
-    sourceUpdateChecking = false
-    checkingSourceUpdates.value = false
-  }
-}
-
-// 手动检查：忽略 12 小时间隔，仅对保存了在线地址的音源生效
-async function checkSourceUpdatesManually() {
-  if (checkingSourceUpdates.value) return
-  const targets = apiList.value.filter(item => item.sourceUrl)
-  if (!targets.length) {
-    sourceResult.value = '当前音源没有保存导入地址，无法检查更新'
-    return
-  }
-  sourceResult.value = '正在检查音源更新…'
-  await checkSourceUpdates(true)
-  sourceResult.value = sourceUpdates.value.length
-    ? `发现 ${sourceUpdates.value.length} 个音源可更新`
-    : '检查完成，暂未发现更新'
-}
-
-// 点击“可更新”后只替换已保存的脚本；不在这里执行新脚本
-async function applySourceUpdate(id) {
-  const pending = pendingSourceUpdates.get(id)
-  if (!pending || updatingSourceId.value) return
-  updatingSourceId.value = id
-  try {
-    const result = await invoke('update_api', { id, code: pending.code })
-    apiList.value = result.apiList
-    pendingSourceUpdates.delete(id)
-    sourceUpdates.value = sourceUpdates.value.filter(item => item.id !== id)
-    const name = result.apiInfo?.name || '音源'
-    const version = result.apiInfo?.version ? ` v${result.apiInfo.version}` : ''
-    sourceResult.value = id === activeId.value
-      ? `音源「${name}」已更新${version}，重启或重新切换音源后生效`
-      : `音源「${name}」已更新${version}`
-  } catch (e) {
-    sourceResult.value = '更新音源失败：' + friendlyError(e)
-  } finally {
-    updatingSourceId.value = ''
-  }
-}
-
-// 删除音源需要二次确认：首次点击只进入确认态，3 秒内再次点击才真正删除
-const pendingRemoveId = ref(null)
-let pendingRemoveTimer = null
-function clearPendingRemove() {
-  clearTimeout(pendingRemoveTimer)
-  pendingRemoveId.value = null
-}
-function requestRemoveApi(id) {
-  if (pendingRemoveId.value !== id) {
-    clearPendingRemove()
-    pendingRemoveId.value = id
-    pendingRemoveTimer = setTimeout(clearPendingRemove, 3000)
-    return
-  }
-  clearPendingRemove()
-  void removeApi(id)
-}
-
-async function removeApi(id) {
-  try {
-    apiList.value = await invoke('remove_api', { ids: [id] })
-    pendingSourceUpdates.delete(id)
-    sourceUpdates.value = sourceUpdates.value.filter(item => item.id !== id)
-    if (activeId.value === id) {
-      activeId.value = null
-      sourceInfo.value = null
-      sourceResult.value = '已删除当前音源'
-      resolvedUrls.value = {}
-      biliFallbackInfo.value = {}
-    }
-  } catch (e) {
-    error.value = '删除音源失败：' + friendlyError(e)
-  }
-}
-
-const sourceStatusLabel = computed(() => {
-  if (!activeId.value) return ''
-  return sourceInfo.value ? '已启用' : '加载中'
-})
-
-// 音源测试请求序号：快速切换音源时只显示最后一次测试结果
-let sourceTestSeq = 0
-async function testSource() {
-  const seq = ++sourceTestSeq
-  const track = current.value || displayTrack.value
-  // 切换音源时自动测试；没有可测的歌曲就静默跳过，不打扰用户
-  if (!track || !['kw', 'wy'].includes(track.source) || !sourceInfo.value) return
-  sourceResult.value = '正在测试音源解析…'
-  let timer
-  try {
-    const quality = pickQuality(track)
-    // 直接走音源脚本，避免酷我直连成功掩盖音源本身的问题
-    const result = await Promise.race([
-      invoke('source_request', {
-        action: 'musicUrl',
-        info: { type: quality, musicInfo: track },
-      }),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('音源测试超时')), 8000)
-      }),
-    ])
-    if (seq !== sourceTestSeq) return
-    if (result?.error) throw new Error(String(result.error))
-    const parsed = normalizeMusicUrl(result?.data ?? result)
-    if (!parsed.url) throw new Error('音源未返回播放地址')
-    // 和播放共用同一套地址归一化，避免测试成功但实际播放被拦截
-    await invoke('resolve_audio_url', { url: parsed.url })
-    const label = parsed.quality || quality
-    sourceResult.value = label ? `音源解析成功（${label}）` : '音源解析成功'
-  } catch (e) {
-    if (seq !== sourceTestSeq) return
-    sourceResult.value = '音源解析失败：' + friendlyError(e)
-  } finally {
-    clearTimeout(timer)
-  }
-}
 </script>
 
 <template>
-  <div class="app" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="queueOpen = false; closeComments()">
+  <div class="app" :class="{ 'nav-open': navOpen, 'is-android': IS_ANDROID }" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="queueOpen = false; closeComments()">
     <!-- 侧栏 / 播放条图标（自绘 SVG sprite） -->
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
       <defs>
@@ -1558,6 +1540,9 @@ async function testSource() {
         <g id="icon-queue" fill="currentColor">
           <path d="M2.5 4.5h19v2.6h-19V4.5zm0 5.95h19v2.6h-19v-2.6zm0 5.95h13v2.6h-13v-2.6z" />
         </g>
+        <g id="icon-menu" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+          <path d="M4 7h16M4 12h16M4 17h16" />
+        </g>
         <g id="icon-comment" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 9.4 9.4 0 0 1-3.4-.6L4 21l1.7-4.3a8.2 8.2 0 0 1-1.2-4.3 8.4 8.4 0 0 1 8.5-8.4 8.4 8.4 0 0 1 8 7.5z" />
           <circle cx="8.6" cy="11.5" r="1.05" fill="currentColor" stroke="none" />
@@ -1567,12 +1552,14 @@ async function testSource() {
       </defs>
     </svg>
 
-    <aside class="aside" @click="lyricFull = false">
+    <div v-if="navOpen && !IS_ANDROID" class="nav-backdrop" @click="navOpen = false"></div>
+
+    <aside v-if="!IS_ANDROID" class="aside" @click="lyricFull = false">
       <button type="button" class="brand" @click="openSearch">
         <svg class="icon brand-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-note" /></svg>
         <span class="brand-text">Any Music</span>
       </button>
-      <nav class="nav" role="toolbar" aria-label="主导航">
+      <nav class="nav" role="toolbar" aria-label="主导航" @click="navOpen = false">
         <button type="button" class="nav-item" :class="{ active: activeNav === 'search' }" @click="openSearch">
           <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home" /></svg>
           发现音乐
@@ -1598,6 +1585,24 @@ async function testSource() {
 
     <div class="workspace">
       <header class="toolbar" data-tauri-drag-region>
+        <button
+          v-if="!IS_ANDROID"
+          type="button"
+          class="nav-toggle"
+          aria-label="打开导航"
+          @click.stop="navOpen = !navOpen"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-menu" /></svg>
+        </button>
+        <button
+          v-else
+          type="button"
+          class="nav-home"
+          aria-label="回到发现音乐"
+          @click.stop="goHome()"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home" /></svg>
+        </button>
         <form class="search" @submit.prevent="search">
           <div class="search-box">
             <input
@@ -1772,23 +1777,42 @@ async function testSource() {
               </template>
 
               <template v-else-if="listTab === 'local'">
-                <div class="temp-toolbar">
-                  <span>共 {{ localTracks.length }} 首</span>
+                <div class="temp-toolbar local-toolbar">
+                  <div v-if="localTracks.length" class="local-tools">
+                    <input v-model="localQuery" class="lx-input local-search" type="search" placeholder="搜索歌名、歌手或专辑" />
+                    <select v-model="localSort" class="lx-input local-sort" aria-label="本地列表排序">
+                      <option value="default">默认顺序</option>
+                      <option value="name">按歌名</option>
+                      <option value="singer">按歌手</option>
+                      <option value="album">按专辑</option>
+                      <option value="duration">按时长</option>
+                    </select>
+                  </div>
+                  <span class="local-count">共 {{ localTracks.length }} 首<span v-if="localQuery.trim()" class="search-source">· 匹配 {{ localView.length }} 首</span></span>
+                  <span v-if="missingPaths.length" class="local-missing">缺失 {{ missingPaths.length }} 首<button type="button" class="lx-text-btn local-missing-clear" title="只移除列表记录，不删除磁盘文件" @click="removeMissingLocal">移除缺失</button></span>
                   <div class="temp-actions">
-                    <button type="button" class="lx-btn" @click="importLocalMusic">导入本地音乐</button>
-                    <button v-if="localTracks.length" type="button" class="lx-btn" @click="play(0, localTracks)">播放全部</button>
-                    <button v-if="localTracks.length" type="button" class="lx-text-btn temp-clear" @click="clearLocalTracks">清空列表</button>
+                    <button type="button" class="lx-btn" :disabled="!!localImportMode" @click="importLocalMusic">{{ localImportMode === 'file' ? '导入中…' : '导入文件' }}</button>
+                    <button type="button" class="lx-btn" :disabled="!!localImportMode" @click="importLocalFolderWithResult">{{ localImportMode === 'folder' ? '导入中…' : '导入文件夹' }}</button>
+                    <button v-if="localView.length" type="button" class="lx-btn" @click="play(0, localView)">播放全部</button>
+                    <button v-if="localTracks.length" type="button" class="lx-text-btn temp-clear" @click="clearLocalList">清空列表</button>
                   </div>
                 </div>
+                <p v-if="localResult" class="source-result">{{ localResult }}</p>
                 <div v-if="!localTracks.length" class="empty">
                   <div class="empty-icon">♪</div>
                   <h2>暂无本地音乐</h2>
-                  <p>点上方「导入本地音乐」，选择一个或多个音频文件。</p>
+                  <p>点上方「导入文件」选择音频，或「导入文件夹」递归导入整个目录。</p>
+                </div>
+                <div v-else-if="!localView.length" class="empty">
+                  <div class="empty-icon">♪</div>
+                  <h2>没有匹配的歌曲</h2>
+                  <p>换个关键词试试。</p>
                 </div>
                 <div v-else class="song-list">
                   <SongList
-                    :tracks="localTracks"
+                    :tracks="localView"
                     :current="current"
+                    :missing="localMissingIds"
                     @play="playTrack"
                     @menu="openCtxMenu"
                   />
@@ -1865,25 +1889,11 @@ async function testSource() {
         <SettingPage
           v-else
           :app-version="appVersion"
-          :api-list="apiList"
-          :active-id="activeId"
-          :pending-remove-id="pendingRemoveId"
-          :source-status-label="sourceStatusLabel"
-          :source-info="sourceInfo"
-          :source-result="sourceResult"
-          :source-updates="sourceUpdates"
-          :updating-source-id="updatingSourceId"
-          :checking-source-updates="checkingSourceUpdates"
-          v-model:online-url="onlineUrl"
-          :importing-online="importingOnline"
+          :source="sourceView"
+          :source-actions="sourceActions"
           :settings="settings"
           :sync-status="syncStatus"
           :syncing="syncing"
-          :toggle-api="toggleApi"
-          :request-remove-api="requestRemoveApi"
-          :import-online="importOnline"
-          :apply-source-update="applySourceUpdate"
-          :check-source-updates="checkSourceUpdatesManually"
           :update-setting="updateSetting"
           :sync-config-ready="syncConfigReady"
           :sync-url="syncUrl"
@@ -1941,7 +1951,7 @@ async function testSource() {
             <div v-else-if="currentLyricLine" class="bar-lyric">{{ currentLyricLine.text }}</div>
           </div>
         </div>
-        <div class="bar-actions">
+        <div v-if="!IS_ANDROID" class="bar-actions">
           <button
             type="button"
             class="bar-btn fav"
@@ -1953,7 +1963,7 @@ async function testSource() {
           </button>
           <button
             type="button"
-            class="bar-btn"
+            class="bar-btn comment"
             :class="{ active: commentOpen }"
             aria-label="评论"
             @click.stop="toggleComments(); closeCtxMenu()"
@@ -2066,7 +2076,7 @@ async function testSource() {
         </div>
         <div class="lyric-stage-title">{{ displayTrack?.name }}</div>
         <div v-if="displayTrack?.singer" class="lyric-stage-artist">{{ displayTrack?.singer }}</div>
-        <button v-if="displayTrack" type="button" class="comment-entry" @click.stop="openComments(displayTrack)">
+        <button v-if="displayTrack && !IS_ANDROID" type="button" class="comment-entry" @click.stop="openComments(displayTrack)">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-comment" /></svg>
           <span>评论</span>
           <span v-if="commentTotal">{{ formatCount(commentTotal) }}</span>
@@ -2181,8 +2191,9 @@ async function testSource() {
         @click="ctxPlayNext"
       >下一首播放</button>
       <button type="button" @click="ctxToggleFavorite">{{ isFavorite(ctxMenu.track) ? '取消喜欢' : '喜欢' }}</button>
+      <button v-if="ctxMenu.track.source === 'local'" type="button" @click="ctxRemoveLocal">从本地列表移除</button>
       <button
-        v-if="downloadStateOf(ctxMenu.track) !== 'hidden'"
+        v-if="!IS_ANDROID && downloadStateOf(ctxMenu.track) !== 'hidden'"
         type="button"
         :disabled="downloadStateOf(ctxMenu.track) !== 'idle'"
         @click="ctxDownload"

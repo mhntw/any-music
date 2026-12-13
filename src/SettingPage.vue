@@ -1,26 +1,14 @@
 <script setup>
-const props = defineProps({
+import SourceSettings from './SourceSettings.vue'
+
+defineProps({
   appVersion: { type: String, default: '' },
-  apiList: { type: Array, default: () => [] },
-  activeId: { type: String, default: null },
-  pendingRemoveId: { type: String, default: null },
-  sourceStatusLabel: { type: String, default: '' },
-  sourceInfo: { type: Object, default: null },
-  sourceResult: { type: String, default: '' },
-  sourceUpdates: { type: Array, default: () => [] },
-  updatingSourceId: { type: String, default: '' },
-  checkingSourceUpdates: { type: Boolean, default: false },
-  onlineUrl: { type: String, default: '' },
-  importingOnline: { type: Boolean, default: false },
+  // 音源区块的状态与操作，见 SourceSettings.vue
+  source: { type: Object, required: true },
+  sourceActions: { type: Object, required: true },
   settings: { type: Object, required: true },
   syncStatus: { type: String, default: '' },
   syncing: { type: Boolean, default: false },
-  // 音源操作
-  toggleApi: { type: Function, required: true },
-  requestRemoveApi: { type: Function, required: true },
-  importOnline: { type: Function, required: true },
-  applySourceUpdate: { type: Function, required: true },
-  checkSourceUpdates: { type: Function, required: true },
   updateSetting: { type: Function, required: true },
   // 云同步
   syncConfigReady: { type: Function, required: true },
@@ -29,73 +17,18 @@ const props = defineProps({
   restoreFromCloud: { type: Function, required: true },
   openSyncModal: { type: Function, required: true },
 })
-defineEmits(['update:onlineUrl'])
 
 // 菜单栏歌词只在 macOS 提供，其他平台隐藏该开关
 const isMac = document.documentElement.dataset.os === 'macos'
-function sourceUpdateOf(id) {
-  return props.sourceUpdates.find(item => item.id === id)
-}
+// Android 的音源脚本跑在主 WebView 的 Worker 里（见 sourceSandbox.js），
+// 只有本地音乐/下载管理和云同步不适用，音源区块照常显示
+const isAndroid = document.documentElement.dataset.os === 'android'
 </script>
 
 <template>
   <div class="setting">
     <dl>
-      <dt>音源</dt>
-      <dd>
-        <div v-for="api in apiList" :key="api.id" class="api-row" :class="{ active: api.id === activeId }">
-          <label class="lx-check">
-            <input
-              type="checkbox"
-              :checked="api.id === activeId"
-              @change="toggleApi(api.id)"
-            />
-            <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
-            <span class="lx-check-label">
-              {{ api.name }}
-              <span v-if="api.version" class="lx-check-desc">{{ /^\d/.test(api.version) ? `v${api.version}` : api.version }}</span>
-              <span v-if="api.codeHash" class="lx-check-desc">{{ api.codeHash.slice(0, 8) }}</span>
-              <span v-if="api.id === activeId && sourceStatusLabel" class="lx-check-status">[{{ sourceStatusLabel }}]</span>
-              <span v-if="api.connect?.length" class="lx-check-desc">域名：{{ api.connect.join('、') }}</span>
-              <span v-else class="lx-check-desc">未声明域名（兼容模式）</span>
-              <button
-                v-if="sourceUpdateOf(api.id)"
-                class="source-update-badge"
-                type="button"
-                :disabled="updatingSourceId === api.id"
-                @click.stop.prevent="applySourceUpdate(api.id)"
-              >{{ updatingSourceId === api.id ? '更新中…' : '可更新' }}</button>
-            </span>
-          </label>
-          <button
-            class="api-remove"
-            :class="{ confirming: pendingRemoveId === api.id }"
-            type="button"
-            aria-label="删除音源"
-            @click.stop="requestRemoveApi(api.id)"
-          >
-            <span v-if="pendingRemoveId === api.id">确认删除</span>
-            <svg v-else class="icon" viewBox="0 0 212.982 212.982" aria-hidden="true"><use href="#icon-delete" /></svg>
-          </button>
-        </div>
-        <div class="import-row">
-          <input
-            class="lx-input"
-            type="url"
-            placeholder="音源脚本地址（http/https）"
-            :value="onlineUrl"
-            :disabled="importingOnline"
-            @input="$emit('update:onlineUrl', $event.target.value)"
-            @keyup.enter="importOnline"
-          />
-          <button class="lx-btn" type="button" :disabled="importingOnline || !onlineUrl.trim()" @click="importOnline">{{ importingOnline ? '导入中…' : '在线导入' }}</button>
-        </div>
-        <p class="hint">播放地址解析依赖第三方音源脚本，兼容洛雪音乐（LX Music）脚本格式；来源由第三方提供，使用前请确认可信。</p>
-        <div class="source-tools">
-          <button class="lx-text-btn" type="button" :disabled="checkingSourceUpdates" @click="checkSourceUpdates">{{ checkingSourceUpdates ? '检查中…' : '检查更新' }}</button>
-        </div>
-        <p v-if="sourceResult" class="source-result">{{ sourceResult }}</p>
-      </dd>
+      <SourceSettings :source="source" :actions="sourceActions" />
 
       <dt>界面</dt>
       <dd>
@@ -117,6 +50,7 @@ function sourceUpdateOf(id) {
           <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
           <span class="lx-check-label">封面动态背景<span class="lx-check-desc">跟随封面颜色渐变背景</span></span>
         </label>
+        <template v-if="!isAndroid">
         <label class="lx-check">
           <input
             type="checkbox"
@@ -135,8 +69,11 @@ function sourceUpdateOf(id) {
           <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
           <span class="lx-check-label">显示下载管理<span class="lx-check-desc">在侧栏显示下载管理入口</span></span>
         </label>
+        </template>
       </dd>
 
+      <!-- 云同步依赖桌面端的设置流程，Android 版暂不提供 -->
+      <template v-if="!isAndroid">
       <dt>云同步</dt>
       <dd>
         <template v-if="syncConfigReady()">
@@ -158,12 +95,13 @@ function sourceUpdateOf(id) {
         </template>
         <p v-if="syncStatus" class="source-result">{{ syncStatus }}</p>
       </dd>
+      </template>
 
       <dt>关于</dt>
       <dd>
         <div class="setting-row"><span class="setting-label">名称</span><span class="setting-value">Any Music</span></div>
         <div class="setting-row"><span class="setting-label">版本</span><span class="setting-value">{{ appVersion }}</span></div>
-        <div class="setting-row"><span class="setting-label">说明</span><span class="setting-value">简洁稳定的桌面音乐播放器，兼容洛雪音乐音源脚本</span></div>
+        <div class="setting-row"><span class="setting-label">说明</span><span class="setting-value">简洁稳定的音乐播放器，兼容洛雪音乐音源脚本</span></div>
         <div class="setting-row"><span class="setting-label">作者</span><span class="setting-value">诗和远方</span></div>
         <div class="setting-row"><span class="setting-label">源码</span><span class="setting-value">github.com/mhntw/any-music</span></div>
         <div class="about-legal">

@@ -15,12 +15,4 @@ export default defineConfig({
     strictPort: true,
   },
   envPrefix: ['VITE_', 'TAURI_'],
-  build: {
-    rollupOptions: {
-      input: {
-        main: 'index.html',
-        sandbox: 'sandbox.html',
-      },
-    },
-  },
 })

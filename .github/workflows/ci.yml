@@ -36,3 +36,43 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+  # 桌面 CI 只会编译 cfg(not(target_os = "android")) 分支，Android 专用代码
+  # （音源 Worker 桥接、edge-to-edge 等）平时没人编译，这里补一次类型检查
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android NDK
+        run: |
+          yes | sdkmanager --install "ndk;26.1.10909125" > /dev/null
+          NDK="$ANDROID_SDK_ROOT/ndk/26.1.10909125"
+          HOST=$(ls -d "$NDK"/toolchains/llvm/prebuilt/* | head -1)
+          {
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "CC_aarch64_linux_android=$HOST/bin/aarch64-linux-android24-clang"
+            echo "AR_aarch64_linux_android=$HOST/bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+      # cargo check 不链接，不需要 Java 和 linker，只要能过编译即可
+      - run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android
+      - run: npm ci
+      # cargo check 只看得到 Rust；Kotlin 代码、清单、资源和 Gradle 配置的问题
+      # 只有真正编一次 APK 才会暴露（此前 MainActivity 改坏过也没有任何检查拦住）
+      - name: Build debug APK (arm64)
+        run: npx tauri android build --debug --apk -t aarch64

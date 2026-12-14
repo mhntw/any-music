@@ -43,12 +43,12 @@ async function checkAppUpdate() {
   try {
     const info = await invoke('check_app_update')
     if (info.hasUpdate) {
-      updateStatus.value = `发现新版本 ${info.latest}（当前 ${info.current}）`
+      updateStatus.value = `发现新版本 ${info.latest}`
       updateUrl.value = info.url || ''
     } else if (info.latest) {
-      updateStatus.value = `已是最新版本 ${info.current}`
+      updateStatus.value = '已是最新'
     } else {
-      updateStatus.value = '暂未找到发布版本'
+      updateStatus.value = '暂无发布版本'
     }
   } catch (err) {
     updateStatus.value = String(err)
@@ -124,12 +124,10 @@ function openUpdatePage() {
           <span class="setting-value">
             {{ appVersion }}
             <button class="lx-text-btn version-check" type="button" :disabled="checkingUpdate" @click="checkAppUpdate">{{ checkingUpdate ? '检查中…' : '检查更新' }}</button>
+            <span v-if="updateStatus" class="version-status">{{ updateStatus }}</span>
+            <a v-if="updateUrl" class="repo-link version-link" href="#" @click.prevent="openUpdatePage">前往下载</a>
           </span>
         </div>
-        <p v-if="updateStatus" class="hint">
-          {{ updateStatus }}
-          <a v-if="updateUrl" class="repo-link" href="#" @click.prevent="openUpdatePage">前往下载</a>
-        </p>
         <div class="setting-row"><span class="setting-label">说明</span><span class="setting-value">简洁稳定的音乐播放器，兼容洛雪音乐（LX Music）自定义源脚本格式</span></div>
         <div class="setting-row"><span class="setting-label">作者</span><span class="setting-value">诗和远方</span></div>
         <div class="setting-row"><span class="setting-label">源码</span><a class="setting-value repo-link" href="https://github.com/mhntw/any-music" @click.prevent="openSourceRepo">github.com/mhntw/any-music</a></div>

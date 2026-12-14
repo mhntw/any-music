@@ -109,6 +109,7 @@ test('mergeLocalTracks 按路径去重并标记来源', () => {
   const loaded = [
     { path: '/a.mp3', name: 'A重复' },
     { path: '/b.flac', name: 'B' },
+    { path: '/b.flac', name: 'B重复' },
     { name: '无路径' },
   ]
   const merged = mergeLocalTracks(existing, loaded)

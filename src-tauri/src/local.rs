@@ -16,13 +16,91 @@ pub(crate) struct LocalTrack {
 // 文件夹导入只收集与导入对话框一致的格式，避免把播放不了的音频加进列表
 const LOCAL_AUDIO_EXTS: [&str; 7] = ["mp3", "flac", "m4a", "aac", "wav", "ogg", "opus"];
 // 防止误选整个磁盘时把内存和界面拖垮
-const MAX_SCAN_FILES: usize = 20_000;
+// 曲库仍存 localStorage，单条记录约 300～400 字节，上限过高会在保存时超出配额
+const MAX_SCAN_FILES: usize = 5_000;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LocalScanResult {
     tracks: Vec<LocalTrack>,
     truncated: bool,
+}
+
+// 读取盒子：返回 (type, size, 头部字节数)，标准盒子头 8 字节，size==1 时用 64 位长度
+fn box_header(file: &mut std::fs::File, offset: u64) -> Option<([u8; 4], u64, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head).ok()?;
+    let size32 = u32::from_be_bytes(head[0..4].try_into().ok()?) as u64;
+    let kind = [head[4], head[5], head[6], head[7]];
+    if size32 == 1 {
+        let mut ext = [0u8; 8];
+        file.read_exact(&mut ext).ok()?;
+        return Some((kind, u64::from_be_bytes(ext), 16));
+    }
+    Some((kind, size32, 8))
+}
+
+fn mvhd_duration(file: &mut std::fs::File, mut offset: u64, end: u64) -> Option<u64> {
+    use std::io::Read;
+    while offset + 8 <= end {
+        let (kind, size, header) = box_header(file, offset)?;
+        if size < header || offset + size > end {
+            return None;
+        }
+        if &kind == b"mvhd" {
+            let mut body = [0u8; 32];
+            let read_len = ((size - header).min(32)) as usize;
+            file.read_exact(&mut body[..read_len]).ok()?;
+            // version 0：timescale 在 12..16，duration 在 16..20；version 1 都用 64 位
+            let (timescale, duration) = if body[0] == 1 {
+                (
+                    u32::from_be_bytes(body[20..24].try_into().ok()?),
+                    u64::from_be_bytes(body[24..32].try_into().ok()?),
+                )
+            } else {
+                (
+                    u32::from_be_bytes(body[12..16].try_into().ok()?),
+                    u32::from_be_bytes(body[16..20].try_into().ok()?) as u64,
+                )
+            };
+            if timescale == 0 {
+                return None;
+            }
+            return Some(duration / timescale as u64);
+        }
+        offset += size;
+    }
+    None
+}
+
+/// 分片 MP4（B站等平台的 DASH 音频）每个轨道的 mdhd 时长是 0，lofty 读到 0 秒；
+/// 这里退回读 moov/mvhd 里的整体时长。只有 MP4 系列容器需要，其他格式直接返回 None。
+fn mp4_movie_duration(path: &std::path::Path) -> Option<u64> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "m4a" | "mp4" | "m4v" | "mov") {
+        return None;
+    }
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut offset = 0u64;
+    // moov 可能在文件头，也可能在尾部，按顶层盒子逐个跳过
+    while offset + 8 <= len {
+        let (kind, mut size, header) = box_header(&mut file, offset)?;
+        if size == 0 {
+            size = len.saturating_sub(offset);
+        }
+        if size < header {
+            return None;
+        }
+        if &kind == b"moov" {
+            return mvhd_duration(&mut file, offset + header, offset + size);
+        }
+        offset = offset.checked_add(size)?;
+    }
+    None
 }
 
 // 读取单个文件的标签；读不出来时退回文件名，与逐个选择文件的行为一致
@@ -57,6 +135,11 @@ fn local_track_from_path(path: &str) -> LocalTrack {
         }
     }
 
+    if seconds == 0 {
+        // 分片 MP4 的轨道时长是 0，lofty 读不到时退回读整体时长
+        seconds = mp4_movie_duration(&file_path).unwrap_or(0);
+    }
+
     if singer.is_empty() {
         if let Some((title, artist)) = file_stem.split_once(" - ") {
             if !title.trim().is_empty() {
@@ -71,8 +154,9 @@ fn local_track_from_path(path: &str) -> LocalTrack {
         name,
         singer,
         album_name: album,
+        // 与酷我/网易云的时长格式保持一致，分钟不补前导零（4:12 而不是 04:12）
         interval: if seconds > 0 {
-            format!("{:02}:{:02}", seconds / 60, seconds % 60)
+            crate::format_seconds(seconds)
         } else {
             "--:--".to_string()
         },
@@ -90,6 +174,43 @@ pub async fn read_local_music(
         .iter()
         .map(|path| local_track_from_path(path))
         .collect())
+}
+
+fn local_duration_seconds(path: &str) -> u64 {
+    use lofty::file::AudioFile;
+    let seconds = lofty::read_from_path(std::path::Path::new(path))
+        .map(|tagged| tagged.properties().duration().as_secs())
+        .unwrap_or(0);
+    if seconds > 0 {
+        return seconds;
+    }
+    mp4_movie_duration(std::path::Path::new(path)).unwrap_or(0)
+}
+
+/// 按文件批量读取时长，供界面补全旧记录里缺失的时长；读不出来时返回空字符串
+#[tauri::command]
+pub async fn local_durations(
+    window: tauri::Window,
+    paths: Vec<String>,
+) -> Result<Vec<(String, String)>, String> {
+    ensure_main(&window)?;
+    let rows = tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .map(|path| {
+                let seconds = local_duration_seconds(&path);
+                let interval = if seconds > 0 {
+                    crate::format_seconds(seconds)
+                } else {
+                    String::new()
+                };
+                (path, interval)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|err| format!("读取时长失败：{err}"))?;
+    Ok(rows)
 }
 
 fn is_local_audio(path: &std::path::Path) -> bool {
@@ -170,7 +291,15 @@ pub async fn scan_local_folder(
 fn missing_local_paths(paths: Vec<String>) -> Vec<String> {
     paths
         .into_iter()
-        .filter(|path| !std::path::Path::new(path).is_file())
+        .filter(|path| {
+            let file = std::path::Path::new(path);
+            if file.is_file() {
+                return false;
+            }
+            // 外置盘/网络盘未挂载时父目录也不存在，此时不判定为缺失，
+            // 避免整库被误标成失效后一键移除记录
+            file.parent().map(|parent| parent.is_dir()).unwrap_or(true)
+        })
         .collect()
 }
 
@@ -336,7 +465,51 @@ mod tests {
             absent.to_string_lossy().into_owned(),
         ]);
         assert_eq!(missing, vec![absent.to_string_lossy().into_owned()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
+    #[test]
+    fn missing_paths_skip_absent_parent() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let unmounted = std::env::temp_dir().join(format!(
+            "anymusic-unmounted-{}-{unique}/song.mp3",
+            std::process::id()
+        ));
+        // 父目录不存在（外置盘未挂载）时不能把整库标成缺失
+        assert!(missing_local_paths(vec![unmounted.to_string_lossy().into_owned()]).is_empty());
+    }
+
+    #[test]
+    fn fragmented_mp4_duration_falls_back_to_mvhd() {
+        // 构造只有 ftyp + moov(mvhd) 的分片 MP4：轨道时长缺失时改读整体时长
+        let mut mvhd = Vec::new();
+        mvhd.extend_from_slice(&108u32.to_be_bytes());
+        mvhd.extend_from_slice(b"mvhd");
+        mvhd.extend_from_slice(&[0u8; 4]); // version + flags
+        mvhd.extend_from_slice(&[0u8; 8]); // creation + modification
+        mvhd.extend_from_slice(&1000u32.to_be_bytes()); // timescale
+        mvhd.extend_from_slice(&342053u32.to_be_bytes()); // duration
+        mvhd.resize(108, 0);
+
+        let mut moov = Vec::new();
+        moov.extend_from_slice(&((mvhd.len() as u32) + 8).to_be_bytes());
+        moov.extend_from_slice(b"moov");
+        moov.extend_from_slice(&mvhd);
+
+        let mut ftyp = Vec::new();
+        ftyp.extend_from_slice(&16u32.to_be_bytes());
+        ftyp.extend_from_slice(b"ftyp");
+        ftyp.extend_from_slice(b"M4A ");
+        ftyp.extend_from_slice(&0u32.to_be_bytes());
+
+        let root = std::env::temp_dir().join(format!("anymusic-fmp4-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let path = root.join("probe.m4a");
+        std::fs::write(&path, [ftyp, moov].concat()).expect("write probe");
+        assert_eq!(mp4_movie_duration(&path), Some(342));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

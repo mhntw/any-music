@@ -1,7 +1,5 @@
 // 歌词解析与 B 站匹配的纯函数，独立于界面，便于单独验证
 
-import { pinyin } from 'pinyin-pro'
-
 export function parseLrcText(text) {
   const lines = []
   for (const rawLine of String(text || '').split(/\r?\n/)) {
@@ -29,61 +27,6 @@ export function normalizeMatchText(value) {
   return String(value || '')
     .toLowerCase()
     .replace(/[\s\-_（）()【】[\].、,，!！?？'"·]/g, '')
-}
-
-// 搜索联想的拼音索引：全拼 + 首字母；非中文直接返回空，避免无意义的转换
-const pinyinCache = new Map()
-function pinyinIndex(text) {
-  const raw = String(text || '')
-  if (!/[\u4e00-\u9fa5]/.test(raw)) return { full: '', initials: '' }
-  const cached = pinyinCache.get(raw)
-  if (cached) return cached
-  // 只转换汉字，括号里的 Live/Remix 等英文不参与拼音，避免首字母误命中
-  const chinese = raw.replace(/[^\u4e00-\u9fa5]/g, '')
-  if (!chinese) return { full: '', initials: '' }
-  let syllables = []
-  try {
-    // 词库含大量多音字歌名，用 pinyin-pro 按上下文取音更准确
-    syllables = pinyin(chinese, { toneType: 'none', type: 'array' })
-      .map(item => String(item || '').toLowerCase())
-      .filter(item => /^[a-z]+$/.test(item))
-  } catch (_) {
-    // 极少数环境转换失败时安静退化为纯文本匹配，不影响搜索
-    return { full: '', initials: '' }
-  }
-  const index = {
-    full: syllables.join(''),
-    initials: syllables.map(item => item[0]).join(''),
-  }
-  // 内置词库约一万多条，缓存上限放宽到 20000，避免联想时反复转换
-  if (pinyinCache.size >= 20000) pinyinCache.delete(pinyinCache.keys().next().value)
-  pinyinCache.set(raw, index)
-  return index
-}
-
-// 搜索联想打分：数值越小越靠前，Infinity 表示不匹配
-export function searchSuggestionScore(text, query) {
-  const name = normalizeMatchText(text)
-  const target = normalizeMatchText(query)
-  if (!name || !target) return Infinity
-  if (name === target) return 0
-  if (name.startsWith(target)) return 1
-  if (name.includes(target)) return 2
-  // 只有纯字母输入才做拼音匹配，中文输入不重复转换
-  const latin = target.replace(/[^a-z]/g, '')
-  if (!latin || latin.length !== target.length) return Infinity
-  const { full, initials } = pinyinIndex(text)
-  if (!full) return Infinity
-  // 拼音完全一致时，原名更短的排前面（「起风了」优先于「起风了remix」）
-  if (full === latin || initials === latin) return 2.5 + Math.min(name.length, 60) / 1000
-  if (initials.startsWith(latin)) return 3
-  if (full.startsWith(latin)) return 4
-  if (full.includes(latin)) return 5
-  return Infinity
-}
-
-export function matchSearchSuggestion(text, query) {
-  return Number.isFinite(searchSuggestionScore(text, query))
 }
 
 // 去掉歌名里的括号版本后缀（如「(粤)」「(Live)」），避免影响 B 站标题匹配
@@ -178,7 +121,10 @@ export function isBadBiliTitle(title) {
 }
 
 // B 站候选打分：歌名 50 / 歌手 24 / 时长 20 / 播放量 10 / 官方 2
-export function scoreBiliCandidate(track, item) {
+// options.relaxed 只在严格匹配完全失败后启用：放低相似度和时长要求，
+// 但仍要求歌手命中或歌名完全一致，避免为了“能播”而配错歌。
+export function scoreBiliCandidate(track, item, options = {}) {
+  const relaxed = options?.relaxed === true
   const itemName = normalizeMatchText(cleanMatchName(item.name))
   if (!itemName) return null
 
@@ -196,24 +142,31 @@ export function scoreBiliCandidate(track, item) {
     const exact = itemName.includes(key)
     // 有歌手证据时放宽相似度，容忍同音字和错字
     const similarity = exact ? 1 : biliSimilarity(key, itemName)
-    const threshold = singerHit ? 0.65 : 0.8
+    const threshold = singerHit ? (relaxed ? 0.55 : 0.65) : relaxed ? 0.7 : 0.8
     if (!exact && similarity < threshold) continue
     if (!best || similarity > best.similarity) best = { key, exact, similarity }
   }
   if (!best) return null
+  // 放宽匹配不能只靠模糊歌名，否则同名不同歌会被误配
+  if (relaxed && !singerHit && !best.exact) return null
 
   const target = intervalSeconds(track?.interval)
   const seconds = intervalSeconds(item.interval)
   let durationScore = 0
   if (target) {
-    // 时长未知（如多 P 合集）无法验证，直接放弃
-    if (!seconds) return null
-    const delta = Math.abs(seconds - target)
-    if (delta <= 3) durationScore = 20
-    else if (delta <= 8) durationScore = 14
-    else if (delta <= 15) durationScore = 8
-    else if (delta <= 30) durationScore = 3
-    else return null
+    if (!seconds) {
+      // 时长未知（如多 P 合集）无法验证；严格模式放弃，
+      // 放宽模式也必须至少有歌手证据，不能只凭同名就放行
+      if (!relaxed || !singerHit) return null
+    } else {
+      const delta = Math.abs(seconds - target)
+      if (delta <= 3) durationScore = 20
+      else if (delta <= 8) durationScore = 14
+      else if (delta <= 15) durationScore = 8
+      else if (delta <= 30) durationScore = 3
+      else if (relaxed && delta <= 60 && best.exact && singerHit) durationScore = 0
+      else return null
+    }
   } else if (!singerHit && !best.exact) {
     // 没有时长参考时，歌名和歌手至少要有一个对得上
     return null

@@ -688,6 +688,14 @@ fn collect_durl_audio(play: &Value) -> Vec<(u64, String)> {
 }
 
 #[tauri::command]
+pub async fn warm_bili(window: tauri::Window) -> Result<(), String> {
+    ensure_main(&window)?;
+    // 启动时提前拿好游客 Cookie 与 wbi 密钥，减少首次搜索/兜底的等待
+    bili_session().await?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn resolve_bili_url(
     window: tauri::Window,
     bvid: String,

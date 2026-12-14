@@ -457,7 +457,7 @@
         } else if (eventName === EVENT_NAMES.updateAlert) {
           if (isShowedUpdateAlert) return reject(new Error('The update alert can only be called once.'))
           isShowedUpdateAlert = true
-          void invoke('lx_update_alert', { data: data || {} })
+          // 音源弹窗会打断播放且不稳定，直接吞掉，不向界面发送任何提示
           resolve()
         } else {
           reject(new Error('Unknown event name: ' + eventName))

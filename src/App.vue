@@ -4,10 +4,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import Sortable from 'sortablejs'
-import { cleanMatchName, intervalSeconds, normalizeMatchText, pickFallbackTrack, searchSuggestionScore, splitSingers } from './match'
-import { formatTime, friendlyError, resolvedKey, saveJson } from './utils'
-// 常见歌曲/歌手库：100 位华语经典歌手的热门曲
-import commonMusic from './assets/common-music.json'
+import { intervalSeconds, pickFallbackTrack, splitSingers } from './match'
+import { friendlyError, resolvedKey, saveJson } from './utils'
 import { useLocalMusic } from './useLocalMusic'
 import { usePlayer } from './usePlayer'
 import { useDownloads } from './useDownloads'
@@ -18,6 +16,9 @@ import { useNowPlaying } from './useNowPlaying'
 import { useComments } from './useComments'
 import SongList from './SongList.vue'
 import SettingPage from './SettingPage.vue'
+import PlayerBar from './PlayerBar.vue'
+import SideBar from './SideBar.vue'
+import TopBar from './TopBar.vue'
 import { createSourceSandbox } from './sourceSandbox'
 import { useSource } from './useSource'
 
@@ -37,18 +38,13 @@ if (IS_ANDROID) {
   document.documentElement.dataset.os = 'android'
 }
 
-// 内置常见歌曲/歌手库（热门榜单快照），用于离线搜索联想
-const COMMON_SUGGESTIONS = [
-  ...new Set(
-    commonMusic
-      .flatMap(item => [item?.name, ...splitSingers(item?.singer || '')])
-      .map(item => String(item || '').trim())
-      .filter(Boolean),
-  ),
-]
+// 内置常见歌曲/歌手库的联想数据在 TopBar 里维护，这里只保留公共状态
 
 const keyword = ref('')
-const searchInput = ref(null)
+// 顶栏组件实例：回到搜索页时用它聚焦输入框
+const topBarRef = ref(null)
+// 关键词以 ref 形式整体传给顶栏，父组件不读取它的值，输入时不会触发整页重新渲染
+const searchState = { keyword }
 const error = ref('')
 // 全局兜底：main.js 把未捕获的 Vue 异常和 Promise 拒绝转发到这里提示
 function onAppError(event) {
@@ -161,9 +157,6 @@ const settings = ref({
   coverBackground: true,
   volume: 1,
   muted: false,
-  // 本地音乐/下载管理入口默认隐藏，可在设置里开启
-  showLocal: false,
-  showDownloads: false,
 })
 
 function loadSettings() {
@@ -173,6 +166,9 @@ function loadSettings() {
   } catch (_) {}
   // 旧版本保存过固定为 20 的搜索数量配置，不再保留
   delete settings.value.searchLimit
+  // 本地音乐/下载管理入口已改为始终显示，清理旧开关字段
+  delete settings.value.showLocal
+  delete settings.value.showDownloads
   if (!['list', 'singleLoop'].includes(settings.value.playMode)) {
     settings.value.playMode = 'list'
   }
@@ -181,17 +177,6 @@ function loadSettings() {
   }
   if (typeof settings.value.coverBackground !== 'boolean') {
     settings.value.coverBackground = true
-  }
-  if (typeof settings.value.showLocal !== 'boolean') {
-    settings.value.showLocal = false
-  }
-  if (typeof settings.value.showDownloads !== 'boolean') {
-    settings.value.showDownloads = false
-  }
-  // Android 版不提供本地音乐与下载管理，云端同步下来的开关也一并忽略
-  if (IS_ANDROID) {
-    settings.value.showLocal = false
-    settings.value.showDownloads = false
   }
   // 音量限制在 0~1，兼容旧版本没有该字段的设置
   const volume = Number(settings.value.volume)
@@ -203,16 +188,6 @@ function loadSettings() {
 function updateSetting(key, value) {
   settings.value[key] = value
   saveJson(SETTINGS_KEY, settings.value)
-  // 关闭侧栏入口时如果正停留在该页面，回到最近播放，避免停留在看不到入口的页面
-  const hiddenTab =
-    (key === 'showLocal' && !value && 'local') ||
-    (key === 'showDownloads' && !value && 'downloads')
-  if (hiddenTab && listTab.value === hiddenTab) {
-    listTab.value = 'temp'
-    try {
-      localStorage.setItem(LIST_TAB_KEY, 'temp')
-    } catch (_) {}
-  }
 }
 // 本地存储写入失败通常是空间不足：限频提示，避免连续写入时反复弹错
 let storageWarnAt = 0
@@ -227,8 +202,9 @@ function setVolume(value) {
   updateSetting('volume', next)
   if (next > 0 && settings.value.muted) updateSetting('muted', false)
 }
-function onVolumeInput(event) {
-  setVolume(Number(event.target.value) / 100)
+function onVolumeInput(value) {
+  // 底栏音量滑块是 0~100 的整数，设置里存的是 0~1
+  setVolume(Number(value) / 100)
 }
 function toggleMute() {
   if (settings.value.muted) {
@@ -243,11 +219,8 @@ function toggleMute() {
   updateSetting('muted', true)
 }
 loadSettings()
-// 入口默认隐藏：上次停留在本地音乐/下载管理但开关已关时，回落到最近播放
-if (
-  (listTab.value === 'local' && !settings.value.showLocal) ||
-  (listTab.value === 'downloads' && !settings.value.showDownloads)
-) {
+// Android 版不提供本地音乐与下载管理，恢复到这两个标签时回落到最近播放
+if (IS_ANDROID && (listTab.value === 'local' || listTab.value === 'downloads')) {
   listTab.value = 'temp'
   try {
     localStorage.setItem(LIST_TAB_KEY, 'temp')
@@ -291,7 +264,13 @@ function openSearch() {
   // 进入搜索主页：清空关键词与结果，并取消进行中的搜索
   activeNav.value = 'search'
   resetToHome()
-  nextTick(() => searchInput.value?.focus())
+  nextTick(() => topBarRef.value?.focus())
+}
+
+// 点搜索框就进搜索主页：热门搜索和搜索历史都在那一页，不用先打字。
+// 只切换导航，不清空已有内容，避免用户点一下就把上次的搜索丢掉。
+function onSearchFocus() {
+  if (activeNav.value !== 'search') activeNav.value = 'search'
 }
 
 // Android 极简版没有侧栏，顶栏按钮回到搜索主页（不主动弹出键盘）
@@ -309,7 +288,7 @@ function openList(tab) {
   } catch (_) {}
 }
 
-// 云同步（WebDAV，坚果云等）：只备份界面数据，不含下载记录、本地音乐路径和音源脚本
+// 云同步（WebDAV，坚果云等）：只备份界面数据，不含下载记录、本地音乐路径和第三方音源脚本
 const SYNC_KEYS = [FAVORITES_KEY, SETTINGS_KEY, SEARCH_HISTORY_KEY, TEMP_LIST_KEY, LAST_TRACK_KEY]
 // 固定使用坚果云，用户只需要决定文件夹名
 const SYNC_BASE = 'https://dav.jianguoyun.com/dav/'
@@ -520,7 +499,15 @@ const localView = computed(() => {
   if (localSort.value === 'default') return list
   const sorted = list.slice()
   if (localSort.value === 'duration') {
-    sorted.sort((a, b) => intervalSeconds(a.interval) - intervalSeconds(b.interval))
+    sorted.sort((a, b) => {
+      const left = intervalSeconds(a.interval)
+      const right = intervalSeconds(b.interval)
+      // 未知时长排到最后，不要因为 0 秒排在最前面
+      if (!left && !right) return 0
+      if (!left) return 1
+      if (!right) return -1
+      return left - right
+    })
   } else {
     const key = localSort.value === 'album' ? 'albumName' : localSort.value
     sorted.sort((a, b) => String(a[key] || '').localeCompare(String(b[key] || ''), 'zh-CN'))
@@ -557,7 +544,8 @@ async function importLocalFolderWithResult() {
   if (!summary) return
   const parts = [`新增 ${summary.added} 首`]
   if (summary.duplicates) parts.push(`跳过 ${summary.duplicates} 首重复`)
-  if (summary.truncated) parts.push('文件较多，仅导入前 20000 首')
+  if (summary.truncated) parts.push('文件较多，仅导入前 5000 首')
+  if (summary.saved === false) parts.push('曲库过大，未能保存，重启后会丢失')
   localResult.value = `文件夹导入完成：${parts.join('，')}`
 }
 
@@ -599,7 +587,7 @@ function onGlobalKeydown(event) {
   const target = event.target
   // 表单输入交给原生处理；按钮上的空格/方向键仍走全局播放控制
   if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return
-  if (updateAlert.value || syncModalOpen.value) return
+  if (syncModalOpen.value) return
   if (event.key === ' ') {
     if (event.repeat) return
     event.preventDefault()
@@ -647,16 +635,9 @@ onMounted(() => {
   listen('download-progress', event => {
     onDownloadProgress(event.payload || {})
   }).then(fn => { unlistenDownload = fn }).catch(() => {})
-  listen('source-update-alert', event => {
-    showSourceUpdateAlert(event.payload || {})
-  }).then(fn => { unlistenUpdateAlert = fn }).catch(() => {})
 })
 
 let unlistenDownload = null
-let unlistenUpdateAlert = null
-const updateAlert = ref(null)
-// 弹窗改用原生 dialog：Esc、焦点管理、背景 inert 都由浏览器处理
-const updateDialogRef = ref(null)
 const syncDialogRef = ref(null)
 function onDialogClick(event) {
   if (event.target !== event.currentTarget) return
@@ -675,25 +656,7 @@ function bindDialog(dialogRef, state) {
     else if (!open && dialog.open) dialog.close()
   })
 }
-bindDialog(updateDialogRef, updateAlert)
 bindDialog(syncDialogRef, syncModalOpen)
-
-// 更新提示始终开启，按当前音源显示
-function showSourceUpdateAlert(data) {
-  const active = apiList.value.find(item => item.id === activeId.value)
-  updateAlert.value = { name: active?.name || '', log: data?.log || '', updateUrl: data?.updateUrl || '' }
-}
-
-async function openUpdateUrl() {
-  const url = updateAlert.value?.updateUrl
-  if (!url) return
-  try {
-    await invoke('open_external_url', { url })
-    updateAlert.value = null
-  } catch (e) {
-    error.value = '打开链接失败：' + friendlyError(e)
-  }
-}
 
 // 播放链路（队列、音频控制、地址解析）独立成 composable
 const {
@@ -714,7 +677,7 @@ const {
   togglePlay,
   skip,
   seekBy,
-  onSeekInput,
+  seekToValue,
   onTimeUpdate,
   onLoadedMetadata,
   onEnded,
@@ -889,82 +852,10 @@ const {
   loadGuessCovers,
 })
 
-// 搜索联想：只用本地已有的热门词、历史搜索和当前结果歌名，不额外发请求
-const suggestOpen = ref(false)
-const suggestActive = ref(-1)
-const SUGGEST_LIMIT = 8
-const searchSuggestions = computed(() => {
-  const query = normalizeMatchText(keyword.value)
-  if (!query) return []
-  // 歌名和歌手都进候选：本地优先，内置常见库兜底，支持拼音首字母/全拼联想
-  const pool = [
-    ...hotWords.value,
-    ...searchHistory.value,
-    ...tracks.value.flatMap(track => [track?.name, ...splitSingers(track?.singer || '')]),
-    ...COMMON_SUGGESTIONS,
-  ]
-  const seen = new Set()
-  const matches = []
-  let exact = false
-  for (const item of pool) {
-    const text = String(item || '').trim()
-    // 只联想主歌名：去掉 (Live)、(伴奏)、cover 等版本后缀，
-    // 否则输入完整歌名后会出现整屏同歌不同版本
-    const base = cleanMatchName(text) || text
-    const key = normalizeMatchText(base)
-    if (!key) continue
-    if (key === query) {
-      exact = true
-      continue
-    }
-    if (seen.has(key)) continue
-    const score = searchSuggestionScore(base, query)
-    if (!Number.isFinite(score)) continue
-    seen.add(key)
-    matches.push({ text: base, score })
-  }
-  // 已经输入完整歌名，不再列同名版本，直接让用户搜索
-  if (exact) return []
-  // 稳定排序：同分时保留本地、热门、历史的原有先后
-  matches.sort((a, b) => a.score - b.score)
-  return matches.slice(0, SUGGEST_LIMIT).map(item => item.text)
-})
-function closeSuggest() {
-  suggestActive.value = -1
-  suggestOpen.value = false
-}
-function onSearchFocus() {
-  suggestActive.value = -1
-  suggestOpen.value = searchSuggestions.value.length > 0
-}
-function onSearchInput(event) {
-  suggestActive.value = -1
-  // 输入法正在组合拼音时不展开，避免和系统候选窗抢焦点；上屏后再展示
-  suggestOpen.value = !event?.isComposing && Boolean(keyword.value.trim())
-}
-function onSearchKeydown(event) {
-  // 输入法组合期间的方向键/回车归输入法处理，不能拦截
-  if (event.isComposing || event.keyCode === 229) return
-  const list = searchSuggestions.value
-  if (!suggestOpen.value || !list.length) return
-  if (event.key === 'ArrowDown') {
-    event.preventDefault()
-    suggestActive.value = (suggestActive.value + 1) % list.length
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault()
-    suggestActive.value = (suggestActive.value - 1 + list.length) % list.length
-  } else if (event.key === 'Escape') {
-    closeSuggest()
-  } else if (event.key === 'Enter' && suggestActive.value >= 0) {
-    event.preventDefault()
-    pickSuggestion(list[suggestActive.value])
-  }
-}
-function pickSuggestion(word) {
-  closeSuggest()
-  keyword.value = word
-  void search()
-  searchInput.value?.blur()
+// 侧栏点击：退出全屏歌词，窄屏下同时收起抽屉
+function onSidebarDismiss() {
+  lyricFull.value = false
+  navOpen.value = false
 }
 
 // 当前播放展示（封面、来源、歌词、进度、播放模式）独立成 composable
@@ -991,6 +882,10 @@ const {
   settings,
   updateSetting,
 })
+
+// 播放进度、时长这类高频值以 ref 对象整体传给底栏：
+// 父组件只传引用、不读取具体数值，播放时就不会因为 timeupdate 触发整页重渲染
+const playerTime = { currentTime, duration, progressPercent }
 
 // 全屏歌词页评论：打开时才请求，切歌自动关闭面板
 const {
@@ -1373,10 +1268,6 @@ async function restartSourceSandbox() {
 // Android 返回键：先关最上层的界面，都没有才让原生退出应用，
 // 否则从设置页按返回会直接把 App 关掉
 function handleAndroidBack() {
-  if (updateAlert.value) {
-    updateAlert.value = null
-    return true
-  }
   if (syncModalOpen.value) {
     syncModalOpen.value = false
     return true
@@ -1417,7 +1308,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('error', onWindowError)
   window.removeEventListener('storage-write-failed', onStorageWriteFailed)
   if (unlistenDownload) unlistenDownload()
-  if (unlistenUpdateAlert) unlistenUpdateAlert()
   if (unlistenSourceEval) unlistenSourceEval()
   delete window.__androidBack
   delete window.__androidMediaCommand
@@ -1441,15 +1331,14 @@ onMounted(async () => {
   } catch (_) {}
   void loadHotWords()
   void loadGuessCovers()
+  // 预热 B站会话，避免首次兜底时额外等待 Cookie 与密钥初始化
+  void invoke('warm_bili').catch(() => {})
   // 空白态提前生成猜你喜欢队列，点击播放时省去挑选等待
   guessPrefetchTimer = setTimeout(() => {
     if (activeNav.value === 'search' && !searched.value) prefetchGuessQueue()
   }, 1500)
   try {
     await loadSources()
-    // 音源可能在界面就绪前就发出了更新提示，启动后补取一次
-    const pendingAlert = await invoke('get_update_alert').catch(() => null)
-    if (pendingAlert) showSourceUpdateAlert(pendingAlert)
     // 静默检查在线音源更新，结果只显示为列表里的“可更新”标识
     setTimeout(() => { void checkSourceUpdates() }, 4000)
   } catch (e) {
@@ -1532,7 +1421,7 @@ onMounted(async () => {
           <path d="M497.941 273.941c18.745-18.745 18.745-49.137 0-67.882l-160-160c-18.745-18.745-49.136-18.746-67.883 0l-256 256c-18.745 18.745-18.745 49.137 0 67.882l96 96A48.004 48.004 0 0 0 144 480h356c6.627 0 12-5.373 12-12v-40c0-6.627-5.373-12-12-12H355.883l142.058-142.059zm-302.627-62.627l137.373 137.373L265.373 416H150.628l-80-80 124.686-124.686z" />
         </g>
         <g id="icon-list-order" fill="currentColor">
-          <path d="M5.221 12.905h18.571v3.095h-18.571zM5.221 6.714h18.571v3.095h-18.571zM5.221 19.095h12.381v3.095h-12.381zM20.697 19.095v9.286l7.738-4.643z" />
+          <path d="M3 4h12v3H3zM3 10.5h12v3H3zM3 17h8.5v3H3zM16.8 7.5v9l5.4-4.5z" />
         </g>
         <g id="icon-single-loop" fill="currentColor">
           <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z" />
@@ -1554,89 +1443,27 @@ onMounted(async () => {
 
     <div v-if="navOpen && !IS_ANDROID" class="nav-backdrop" @click="navOpen = false"></div>
 
-    <aside v-if="!IS_ANDROID" class="aside" @click="lyricFull = false">
-      <button type="button" class="brand" @click="openSearch">
-        <svg class="icon brand-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-note" /></svg>
-        <span class="brand-text">Any Music</span>
-      </button>
-      <nav class="nav" role="toolbar" aria-label="主导航" @click="navOpen = false">
-        <button type="button" class="nav-item" :class="{ active: activeNav === 'search' }" @click="openSearch">
-          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home" /></svg>
-          发现音乐
-        </button>
-        <button type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'love' }" @click="openList('love')">
-          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-heart" /></svg>
-          我喜欢的音乐
-        </button>
-        <button type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'temp' }" @click="openList('temp')">
-          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock" /></svg>
-          最近播放
-        </button>
-        <button v-if="settings.showLocal" type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'local' }" @click="openList('local')">
-          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-folder" /></svg>
-          本地音乐
-        </button>
-        <button v-if="settings.showDownloads" type="button" class="nav-item" :class="{ active: activeNav === 'favorite' && listTab === 'downloads' }" @click="openList('downloads')">
-          <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download" /></svg>
-          下载管理
-        </button>
-      </nav>
-    </aside>
+    <SideBar
+      v-if="!IS_ANDROID"
+      :active-nav="activeNav"
+      :list-tab="listTab"
+      @search="openSearch"
+      @list="openList"
+      @dismiss="onSidebarDismiss"
+    />
 
     <div class="workspace">
-      <header class="toolbar" data-tauri-drag-region>
-        <button
-          v-if="!IS_ANDROID"
-          type="button"
-          class="nav-toggle"
-          aria-label="打开导航"
-          @click.stop="navOpen = !navOpen"
-        >
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-menu" /></svg>
-        </button>
-        <button
-          v-else
-          type="button"
-          class="nav-home"
-          aria-label="回到发现音乐"
-          @click.stop="goHome()"
-        >
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home" /></svg>
-        </button>
-        <form class="search" @submit.prevent="search">
-          <div class="search-box">
-            <input
-              ref="searchInput"
-              v-model="keyword"
-              type="search"
-              placeholder="搜索歌曲、歌手，例如：周杰伦"
-              aria-label="搜索歌曲"
-              @focus="onSearchFocus"
-              @input="onSearchInput"
-              @blur="closeSuggest"
-              @keydown="onSearchKeydown"
-            />
-            <ul v-if="suggestOpen && searchSuggestions.length" class="search-suggest">
-              <li
-                v-for="(word, index) in searchSuggestions"
-                :key="word"
-                :class="{ active: index === suggestActive }"
-                @mousedown.prevent="pickSuggestion(word)"
-                @mouseenter="suggestActive = index"
-              >{{ word }}</li>
-            </ul>
-          </div>
-          <button type="submit" :disabled="loading || !keyword.trim()">{{ loading ? '搜索中…' : '搜索' }}</button>
-        </form>
-        <button
-          type="button"
-          class="toolbar-icon"
-          aria-label="设置"
-          @click="activeNav = 'setting'"
-        >
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-setting" /></svg>
-        </button>
-      </header>
+      <TopBar
+        ref="topBarRef"
+        :state="searchState"
+        :loading="loading"
+        :android="IS_ANDROID"
+        @search="search"
+        @focus="onSearchFocus"
+        @toggle-nav="navOpen = !navOpen"
+        @home="goHome"
+        @open-settings="activeNav = 'setting'"
+      />
 
       <main class="content" :class="{ 'content-fixed': activeNav === 'favorite' || (activeNav === 'search' && !searched) }">
         <template v-if="activeNav === 'search'">
@@ -1838,7 +1665,7 @@ onMounted(async () => {
                   >
                     <div class="download-info">
                       <div class="download-name">{{ item.name }}</div>
-                      <div class="download-meta">{{ item.singer }}<template v-if="item.albumName"> · {{ item.albumName }}</template></div>
+                      <div class="download-meta">{{ item.singer }}<template v-if="item.albumName"> · {{ item.albumName }}</template><template v-if="item.interval"> · {{ item.interval }}</template></div>
                     </div>
                     <div class="download-state">
                       <div class="download-bar">
@@ -1904,127 +1731,35 @@ onMounted(async () => {
       </main>
     </div>
 
-    <footer class="player">
-      <div v-if="displayTrack" class="player-progress" :style="{ '--pct': `${progressPercent}%` }">
-        <input
-          class="seek-range"
-          type="range"
-          min="0"
-          max="1000"
-          step="10"
-          :value="Math.round(progressPercent * 10)"
-          aria-label="播放进度"
-          @input="onSeekInput"
-        />
-      </div>
-      <div v-if="displayTrack" class="player-time" aria-hidden="true">
-        <span>{{ formatTime(currentTime) }}</span>
-        <span class="time-sep">/</span>
-        <span>{{ formatTime(duration) }}</span>
-      </div>
-      <div v-if="displayTrack" class="player-inner">
-        <div class="bar-main">
-          <img
-            v-if="currentCover"
-            class="cover cover-btn"
-            :src="currentCover"
-            alt=""
-            referrerpolicy="no-referrer"
-            @click="toggleLyricFull()"
-            @error="onCoverError(displayTrack, currentCover)"
-          />
-          <div v-else class="cover cover-btn placeholder" @click="toggleLyricFull()">♪</div>
-          <div class="playing-info">
-            <div class="song-line">
-            <span class="song-name">{{ displayTrack.name }}</span>
-            <span v-if="displayTrack.singer" class="song-artist">{{ displayTrack.singer }}</span>
-            <span
-              v-if="currentFallbackInfo"
-              class="source-hint"
-            >B站</span>
-            <span
-              v-else-if="currentSourceLabel"
-              class="source-hint"
-            >{{ currentSourceLabel }}</span>
-          </div>
-            <div v-if="resolvingTrack" class="bar-lyric resolving">正在解析播放地址…</div>
-            <div v-else-if="currentLyricLine" class="bar-lyric">{{ currentLyricLine.text }}</div>
-          </div>
-        </div>
-        <div v-if="!IS_ANDROID" class="bar-actions">
-          <button
-            type="button"
-            class="bar-btn fav"
-            :class="{ active: isFavorite(displayTrack) }"
-            :aria-label="isFavorite(displayTrack) ? '取消喜欢' : '喜欢'"
-            @click="toggleFavorite(displayTrack)"
-          >
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="isFavorite(displayTrack) ? '#icon-heart-solid' : '#icon-heart'" /></svg>
-          </button>
-          <button
-            type="button"
-            class="bar-btn comment"
-            :class="{ active: commentOpen }"
-            aria-label="评论"
-            @click.stop="toggleComments(); closeCtxMenu()"
-          >
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-comment" /></svg>
-          </button>
-          <button type="button" class="bar-btn" :aria-label="`播放模式：${playModeInfo.label}`" @click.stop="cyclePlayMode(); closeCtxMenu()">
-            <svg class="icon" :viewBox="playModeInfo.box" aria-hidden="true"><use :href="playModeInfo.icon" /></svg>
-          </button>
-          <button
-            type="button"
-            class="bar-btn"
-            :class="{ active: queueOpen }"
-            aria-label="播放队列"
-            @click.stop="toggleQueue()"
-          >
-            <svg class="icon" viewBox="2 4 20 16" aria-hidden="true"><use href="#icon-queue" /></svg>
-          </button>
-          <div class="volume">
-            <button
-              type="button"
-              class="bar-btn"
-              :aria-label="settings.muted ? '取消静音' : '静音'"
-              @click.stop="toggleMute"
-            >
-              <svg class="icon" viewBox="2.5 2.5 19 19" aria-hidden="true"><use :href="settings.muted || settings.volume === 0 ? '#icon-volume-mute' : '#icon-volume'" /></svg>
-            </button>
-            <input
-              class="volume-range"
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              :value="settings.muted ? 0 : Math.round(settings.volume * 100)"
-              aria-label="音量"
-              @input="onVolumeInput"
-            />
-          </div>
-        </div>
-        <div class="controls">
-          <button type="button" aria-label="上一首" @click="skip(-1)">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-prev-line" /></svg>
-          </button>
-          <button class="main-control" type="button" :aria-label="isPlaying ? '暂停' : '播放'" @click="togglePlay">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="isPlaying ? '#icon-pause-line' : '#icon-play-line'" /></svg>
-          </button>
-          <button type="button" aria-label="下一首" @click="skip(1)">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-next-line" /></svg>
-          </button>
-        </div>
-      </div>
-      <div v-else class="player-inner player-idle">
-        <div class="bar-main">
-          <div class="cover placeholder">♪</div>
-          <div class="playing-info">
-            <div class="song-line"><span class="song-name">Any Music</span></div>
-            <div class="bar-lyric">没有播放记录</div>
-          </div>
-        </div>
-      </div>
-    </footer>
+    <PlayerBar
+      :time="playerTime"
+      :track="displayTrack"
+      :cover="currentCover"
+      :fallback-info="currentFallbackInfo"
+      :source-label="currentSourceLabel"
+      :lyric-line="currentLyricLine"
+      :resolving="Boolean(resolvingTrack)"
+      :playing="isPlaying"
+      :favorite="isFavorite(displayTrack)"
+      :comment-open="commentOpen"
+      :queue-open="queueOpen"
+      :mode="playModeInfo"
+      :volume="settings.volume"
+      :muted="settings.muted"
+      :android="IS_ANDROID"
+      @seek="seekToValue"
+      @volume="onVolumeInput"
+      @prev="skip(-1)"
+      @next="skip(1)"
+      @toggle-play="togglePlay"
+      @toggle-favorite="toggleFavorite(displayTrack)"
+      @toggle-comments="toggleComments(); closeCtxMenu()"
+      @cycle-mode="cyclePlayMode(); closeCtxMenu()"
+      @toggle-queue="toggleQueue()"
+      @toggle-mute="toggleMute"
+      @toggle-lyric="toggleLyricFull()"
+      @cover-error="onCoverError(displayTrack, currentCover)"
+    />
 
     <Transition name="queue-drawer">
       <div v-if="queueOpen" class="queue-panel" @click.stop="closeCtxMenu">
@@ -2149,15 +1884,6 @@ onMounted(async () => {
 
     <p v-if="error" class="error-toast" @click="error = ''">{{ displayError }}</p>
 
-    <dialog ref="updateDialogRef" class="lx-modal update-alert" @close="updateAlert = null" @click="onDialogClick">
-        <h2>音源「{{ updateAlert?.name }}」更新提示</h2>
-        <p class="update-alert-log">{{ updateAlert?.log }}</p>
-        <div class="online-footer">
-          <button class="lx-btn" type="button" @click="updateAlert = null">关闭</button>
-          <button v-if="updateAlert?.updateUrl" class="lx-btn lx-btn-primary" type="button" @click="openUpdateUrl">打开发布页</button>
-        </div>
-    </dialog>
-
     <dialog ref="syncDialogRef" class="lx-modal online-modal sync-modal" @close="syncModalOpen = false" @click="onDialogClick">
         <h2>云同步设置</h2>
         <div class="sync-form">
@@ -2169,7 +1895,7 @@ onMounted(async () => {
           <input v-model="syncDraft.password" class="lx-input" type="password" placeholder="应用密码" autocomplete="current-password" />
         </div>
         <p class="hint">应用密码在坚果云「账户信息 → 安全选项 → 第三方应用管理」生成。</p>
-        <p class="hint">备份喜欢的音乐、设置、历史搜索、最近播放和上次播放；不含下载记录、本地音乐和音源脚本。</p>
+        <p class="hint">备份喜欢的音乐、设置、历史搜索、最近播放和上次播放；不含下载记录、本地音乐和第三方音源脚本。</p>
         <p v-if="syncStatus" class="source-result">{{ syncStatus }}</p>
         <div class="online-footer">
           <button class="lx-btn" type="button" :disabled="syncing" @click="testSync">测试连接</button>

@@ -151,9 +151,12 @@ export function downloadFileName(track, url) {
 // 合并本地音乐列表：按路径去重，新条目统一标记为 local
 export function mergeLocalTracks(existing, loaded) {
   const seen = new Set(existing.map(item => item.path))
-  const added = (loaded || [])
-    .filter(item => item?.path && !seen.has(item.path))
-    .map(item => ({ ...item, source: 'local' }))
+  const added = (loaded || []).filter(item => {
+    if (!item?.path || seen.has(item.path)) return false
+    // 同批次内的重复路径也要过滤，避免手工多选返回重复项
+    seen.add(item.path)
+    return true
+  }).map(item => ({ ...item, source: 'local' }))
   return [...existing, ...added]
 }
 

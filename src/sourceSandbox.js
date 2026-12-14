@@ -57,7 +57,6 @@ const RPC_COMMANDS = new Set([
   'lx_ready',
   'lx_inited',
   'lx_result',
-  'lx_update_alert',
   'lx_error',
   'lx_zlib',
 ])

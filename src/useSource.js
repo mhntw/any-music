@@ -126,7 +126,7 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
       const name = url.split('/').pop()?.split('?')[0] || 'online-source'
       const info = await invoke('inspect_source', { code })
       const domains = Array.isArray(info?.connect) ? info.connect : []
-      const scope = domains.length ? domains.join('、') : '未声明 @connect（兼容模式：允许访问任意公网域名）'
+      const scope = domains.length ? domains.join('、') : '未声明 @connect（允许访问任意公网域名）'
       const hash = String(info?.codeHash || '').slice(0, 12) || '未知'
       const sameName = apiList.value.find(item => item.name === (info?.name || name))
       const changed = sameName?.codeHash && sameName.codeHash !== info?.codeHash

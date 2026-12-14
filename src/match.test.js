@@ -6,9 +6,7 @@ import {
   intervalSeconds,
   isBadBiliTitle,
   lyricLineIndex,
-  matchSearchSuggestion,
   normalizeMatchText,
-  searchSuggestionScore,
   parseLrcText,
   pickFallbackTrack,
   primarySongName,
@@ -109,6 +107,47 @@ test('scoreBiliCandidate 拒绝短歌名无歌手证据与时长未知', () => {
   )
 })
 
+test('scoreBiliCandidate 放宽模式接受时长未知但有歌手证据的结果', () => {
+  const track = { name: '晴天', singer: '周杰伦', interval: '4:29' }
+  const item = { name: '周杰伦 晴天', singer: '周杰伦', interval: '', playCount: 1000 }
+  assert.equal(scoreBiliCandidate(track, item), null)
+  const hit = scoreBiliCandidate(track, item, { relaxed: true })
+  assert.ok(hit)
+  assert.ok(hit.score >= 74)
+})
+
+test('scoreBiliCandidate 放宽模式仍拒绝时长未知且无歌手证据的结果', () => {
+  const track = { name: '晴天', singer: '周杰伦', interval: '4:29' }
+  // 同名但歌手不匹配、时长未知：即使放宽也不能只凭歌名放行
+  assert.equal(
+    scoreBiliCandidate(
+      track,
+      { name: '晴天', singer: '其他歌手', interval: '', playCount: 1_000_000 },
+      { relaxed: true },
+    ),
+    null,
+  )
+})
+
+test('scoreBiliCandidate 放宽模式仍拒绝时长差过大且无歌手证据的结果', () => {
+  const track = { name: '最长的电影', singer: '周杰伦', interval: '4:29' }
+  assert.equal(
+    scoreBiliCandidate(
+      track,
+      { name: '最长的电影', singer: '', interval: '5:20', playCount: 1_000_000 },
+      { relaxed: true },
+    ),
+    null,
+  )
+  // 歌名完全一致且有歌手证据时，允许 60 秒以内的现场/前奏差异
+  const hit = scoreBiliCandidate(
+    track,
+    { name: '周杰伦 最长的电影', singer: '周杰伦', interval: '5:10', playCount: 1000 },
+    { relaxed: true },
+  )
+  assert.ok(hit)
+})
+
 test('biliMatchKeywords 去掉画质与修饰词后拆分候选', () => {
   const words = biliMatchKeywords('【4K修复】周杰伦 - 晴天 官方MV 1080P')
   assert.ok(words.includes('周杰伦'))
@@ -197,33 +236,4 @@ test('splitSingers 拆分多歌手并去重', () => {
   assert.deepEqual(splitSingers('A/B/C'), ['A', 'B'])
   assert.deepEqual(splitSingers(''), [])
   assert.deepEqual(splitSingers(null), [])
-})
-
-test('matchSearchSuggestion 支持中文与拼音联想', () => {
-  // 中文包含匹配
-  assert.equal(matchSearchSuggestion('周杰伦', '周杰'), true)
-  // 全拼、首字母、歌名中间片段
-  assert.equal(matchSearchSuggestion('周杰伦', 'zhoujielun'), true)
-  assert.equal(matchSearchSuggestion('周杰伦', 'zjl'), true)
-  assert.equal(matchSearchSuggestion('周杰伦', 'jielun'), true)
-  assert.equal(matchSearchSuggestion('稻香', 'daoxiang'), true)
-  assert.equal(matchSearchSuggestion('稻香', 'dx'), true)
-  // 多音字歌名按上下文取音
-  assert.equal(matchSearchSuggestion('求佛', 'qiufo'), true)
-  assert.equal(matchSearchSuggestion('起风了', 'qifengle'), true)
-  assert.equal(matchSearchSuggestion('死了都要爱', 'siledouyaoai'), true)
-  // 括号里的 Live 不参与拼音首字母，避免误命中
-  assert.equal(matchSearchSuggestion('起风了 (Live)', 'qifengle'), true)
-  assert.equal(matchSearchSuggestion('自己 (Live)', 'zjl'), false)
-  assert.equal(matchSearchSuggestion('自己', 'zj'), true)
-  // 不相关输入不命中
-  assert.equal(matchSearchSuggestion('稻香', 'xy'), false)
-  assert.equal(matchSearchSuggestion('稻香', 'zhoujielun'), false)
-  // 非中文词按普通包含匹配
-  assert.equal(matchSearchSuggestion('Hello', 'hel'), true)
-  assert.equal(matchSearchSuggestion('Hello', 'abc'), false)
-  // 全拼完全一致的候选要排在只包含匹配的候选前面
-  assert.ok(searchSuggestionScore('晴天', 'qingtian') < searchSuggestionScore('恨海情天', 'qingtian'))
-  // 同为全拼一致时，原名更短的排前面
-  assert.ok(searchSuggestionScore('起风了', 'qifengle') < searchSuggestionScore('起风了remix', 'qifengle'))
 })

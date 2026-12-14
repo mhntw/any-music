@@ -14,6 +14,12 @@ export function useLocalMusic(onError) {
   const missingPaths = ref([])
   let missingCheckSeq = 0
 
+  // 旧版本导入的本地曲目给分钟补过前导零（04:12），
+  // 加载时统一成和其他平台一致的 4:12，无需重新导入
+  function normalizeInterval(value) {
+    return String(value || '').replace(/^0(?=\d:)/, '')
+  }
+
   function loadLocalTracks() {
     try {
       const raw = localStorage.getItem(LOCAL_KEY)
@@ -21,13 +27,30 @@ export function useLocalMusic(onError) {
       if (Array.isArray(parsed)) {
         localTracks.value = parsed
           .filter(item => item?.path)
-          .map(item => ({ ...item, source: 'local' }))
+          .map(item => ({ ...item, source: 'local', interval: normalizeInterval(item.interval) }))
       }
     } catch (_) {}
   }
 
+  // 旧记录可能没有时长：按文件路径补一次，避免列表整列显示 --:--
+  async function fillMissingDurations() {
+    const paths = localTracks.value
+      .filter(item => item.path && (!item.interval || item.interval === '--:--'))
+      .map(item => item.path)
+    if (!paths.length) return
+    try {
+      const rows = await invoke('local_durations', { paths })
+      const filled = new Map((Array.isArray(rows) ? rows : []).filter(row => Array.isArray(row) && row[1]))
+      if (!filled.size) return
+      localTracks.value = localTracks.value.map(item =>
+        filled.has(item.path) ? { ...item, interval: filled.get(item.path) } : item,
+      )
+      saveLocalTracks()
+    } catch (_) {}
+  }
+
   function saveLocalTracks() {
-    saveJson(LOCAL_KEY, localTracks.value)
+    return saveJson(LOCAL_KEY, localTracks.value)
   }
 
   async function importLocalMusic() {
@@ -44,7 +67,7 @@ export function useLocalMusic(onError) {
       localImportMode.value = 'file'
       const loaded = await invoke('read_local_music', { paths })
       localTracks.value = mergeLocalTracks(localTracks.value, loaded)
-      saveLocalTracks()
+      if (!saveLocalTracks()) onError?.('本地曲库过大，本次导入未能保存，重启后会丢失')
     } catch (e) {
       onError?.('导入本地音乐失败：' + friendlyError(e))
     } finally {
@@ -68,12 +91,13 @@ export function useLocalMusic(onError) {
       const loaded = Array.isArray(result?.tracks) ? result.tracks : []
       const before = localTracks.value.length
       localTracks.value = mergeLocalTracks(localTracks.value, loaded)
-      saveLocalTracks()
+      const saved = saveLocalTracks()
       const added = localTracks.value.length - before
       return {
         added,
         duplicates: Math.max(0, loaded.length - added),
         truncated: Boolean(result?.truncated),
+        saved,
       }
     } catch (e) {
       onError?.('导入文件夹失败：' + friendlyError(e))
@@ -101,7 +125,9 @@ export function useLocalMusic(onError) {
       const missing = await invoke('check_local_paths', { paths })
       // 检查期间又发起新检查时，丢弃这次旧结果
       if (seq !== missingCheckSeq) return
-      missingPaths.value = Array.isArray(missing) ? missing : []
+      // 检查期间被移除的曲目不能再被标成缺失
+      const current = new Set(localTracks.value.map(item => item.path).filter(Boolean))
+      missingPaths.value = Array.isArray(missing) ? missing.filter(path => current.has(path)) : []
     } catch (_) {
       // 检查失败不影响列表使用，保留上一次结果
     }
@@ -128,6 +154,7 @@ export function useLocalMusic(onError) {
   }
 
   loadLocalTracks()
+  void fillMissingDurations()
 
   return {
     localTracks,

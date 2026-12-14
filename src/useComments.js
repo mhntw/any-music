@@ -4,6 +4,8 @@ import { intervalSeconds } from './match.js'
 
 const PAGE_SIZE = 20
 const CACHE_TTL = 10 * 60 * 1000
+// 评论缓存上限：长时间使用会打开很多首歌，只保留最近打开的若干首，避免内存持续增长
+const CACHE_LIMIT = 40
 
 // 网易云评论（只读）：热评置顶、最新分页；同一首歌缓存 10 分钟
 export function useComments() {
@@ -42,6 +44,13 @@ export function useComments() {
 
   function remember() {
     if (!songKey.value) return
+    if (cache.size >= CACHE_LIMIT) {
+      const now = Date.now()
+      for (const [key, item] of cache) {
+        if (now - item.at > CACHE_TTL) cache.delete(key)
+      }
+      if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value)
+    }
     cache.set(songKey.value, {
       total: total.value,
       hot: hot.value,

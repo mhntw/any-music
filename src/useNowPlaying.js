@@ -4,7 +4,7 @@ import { lyricLineIndex, parseLrcText } from './match'
 import { resolvedKey } from './utils'
 
 const PLAY_MODES = [
-  { id: 'list', label: '顺序播放', icon: '#icon-list-order', box: '4.5 6 24 24' },
+  { id: 'list', label: '顺序播放', icon: '#icon-list-order', box: '0 0 24 24' },
   { id: 'singleLoop', label: '单曲循环', icon: '#icon-single-loop', box: '2.5 2.5 19 19' },
 ]
 

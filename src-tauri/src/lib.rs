@@ -102,7 +102,11 @@ pub(crate) fn decode_name(text: &str) -> String {
 }
 
 pub(crate) fn format_interval(seconds: &str) -> String {
-    let seconds = seconds.parse::<u64>().unwrap_or(0);
+    format_seconds(seconds.parse::<u64>().unwrap_or(0))
+}
+
+/// 秒数转 mm:ss（分钟不补前导零），各平台与本地文件统一用它，避免格式出现分叉
+pub(crate) fn format_seconds(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
@@ -340,11 +344,13 @@ pub fn run() {
             wy::search_wy,
             bili::search_bili,
             bili::resolve_bili_url,
+            bili::warm_bili,
             bili::proxy_image,
             debug_log,
             download::download_music,
             download::cancel_download,
             local::read_local_music,
+            local::local_durations,
             local::scan_local_folder,
             local::check_local_paths,
             local::get_local_media,
@@ -365,8 +371,6 @@ pub fn run() {
             webdav::save_sync_config,
             source::lx_request,
             source::lx_inited,
-            source::lx_update_alert,
-            source::get_update_alert,
             open_external_url,
             reveal_path,
             source::lx_error,

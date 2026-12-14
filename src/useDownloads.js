@@ -10,7 +10,9 @@ const MAX_CONCURRENT_DOWNLOADS = 3
 
 // 下载记录可能来自旧版本（没有 source），匹配用 sameTrack 兼容；
 // 本次会话的取消标记一律用带来源的键，避免跨音源 id 碰撞。
-const entryKey = item => `${item?.source || ''}:${item?.id || ''}`
+// 默认来源必须和 utils 的 resolvedKey 保持一致（都回落 'kw'），
+// 否则老记录算出的键与下载令牌对不上，取消和进度都会失效。
+const entryKey = item => `${item?.source || 'kw'}:${item?.id || ''}`
 
 // 下载队列：并发控制、进度、记录持久化。
 // 播放地址解析与附加信息由 usePlayer 注入，记录变化会写回 localStorage。
@@ -46,6 +48,23 @@ export function useDownloads(options = {}) {
     }
     saveJson(DOWNLOADS_KEY, downloads.value)
   }
+  // 旧记录可能没存时长：用已下载的文件补一次，避免列表里时长空缺
+  async function fillMissingDurations() {
+    const paths = downloads.value
+      .filter(item => item.status === 'done' && item.path && (!item.interval || item.interval === '--:--'))
+      .map(item => item.path)
+    if (!paths.length) return
+    try {
+      const rows = await request('local_durations', { paths })
+      const filled = new Map((Array.isArray(rows) ? rows : []).filter(row => Array.isArray(row) && row[1]))
+      if (!filled.size) return
+      for (const item of downloads.value) {
+        if (filled.has(item.path)) item.interval = filled.get(item.path)
+      }
+      saveDownloads()
+    } catch (_) {}
+  }
+
   function downloadStatusText(item) {
     if (item.status === 'downloading') return item.progress ? `${item.progress}%` : '下载中…'
     if (item.status === 'done') return '已完成'
@@ -177,6 +196,7 @@ export function useDownloads(options = {}) {
       name: item.name,
       singer: item.singer,
       albumName: item.albumName || '',
+      interval: item.interval || '',
       source: 'local',
       path: item.path,
     }
@@ -248,6 +268,7 @@ export function useDownloads(options = {}) {
   }
 
   loadDownloads()
+  void fillMissingDurations()
 
   return {
     downloads,

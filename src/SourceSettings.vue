@@ -12,23 +12,17 @@ function sourceUpdateOf(id) {
 </script>
 
 <template>
-  <dt>音源</dt>
+  <dt>第三方音源</dt>
   <dd>
     <div v-for="api in source.list" :key="api.id" class="api-row" :class="{ active: api.id === source.activeId }">
-      <label class="lx-check">
-        <input
-          type="checkbox"
-          :checked="api.id === source.activeId"
-          @change="actions.toggle(api.id)"
-        />
-        <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
+      <div class="api-info">
         <span class="lx-check-label">
           {{ api.name }}
           <span v-if="api.version" class="lx-check-desc">{{ /^\d/.test(api.version) ? `v${api.version}` : api.version }}</span>
           <span v-if="api.codeHash" class="lx-check-desc">{{ api.codeHash.slice(0, 8) }}</span>
           <span v-if="api.id === source.activeId && source.statusLabel" class="lx-check-status">[{{ source.statusLabel }}]</span>
           <span v-if="api.connect?.length" class="lx-check-desc">域名：{{ api.connect.join('、') }}</span>
-          <span v-else class="lx-check-desc">未声明域名（兼容模式）</span>
+          <span v-else class="lx-check-desc">未声明域名（可访问任意公网域名）</span>
           <button
             v-if="sourceUpdateOf(api.id)"
             class="source-update-badge"
@@ -37,7 +31,12 @@ function sourceUpdateOf(id) {
             @click.stop.prevent="actions.applyUpdate(api.id)"
           >{{ source.updatingId === api.id ? '更新中…' : '可更新' }}</button>
         </span>
-      </label>
+      </div>
+      <button
+        class="api-toggle"
+        type="button"
+        @click.stop="actions.toggle(api.id)"
+      >{{ api.id === source.activeId ? '停用' : '启用' }}</button>
       <button
         class="api-remove"
         :class="{ confirming: source.pendingRemoveId === api.id }"
@@ -46,7 +45,7 @@ function sourceUpdateOf(id) {
         @click.stop="actions.remove(api.id)"
       >
         <span v-if="source.pendingRemoveId === api.id">确认删除</span>
-        <svg v-else class="icon" viewBox="0 0 212.982 212.982" aria-hidden="true"><use href="#icon-delete" /></svg>
+        <span v-else>删除</span>
       </button>
     </div>
     <div class="import-row">
@@ -63,7 +62,7 @@ function sourceUpdateOf(id) {
     </div>
     <p class="hint">音源脚本用于解析部分歌曲播放地址，兼容洛雪音乐（LX Music）自定义源脚本格式；脚本由第三方提供，使用前请确认可信。</p>
     <div class="source-tools">
-      <button class="lx-text-btn" type="button" :disabled="source.checkingUpdates" @click="actions.check">{{ source.checkingUpdates ? '检查中…' : '检查更新' }}</button>
+      <button class="lx-text-btn" type="button" :disabled="source.checkingUpdates" @click="actions.check">{{ source.checkingUpdates ? '检查中…' : '检查音源更新' }}</button>
     </div>
     <p v-if="source.result" class="source-result">{{ source.result }}</p>
   </dd>

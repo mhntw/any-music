@@ -73,8 +73,6 @@ pub(crate) struct SourceState {
     last_error: Mutex<Option<String>>,
     waiters: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     seq: AtomicU64,
-    // 缓存最近一次更新提示：音源可能在主界面就绪前就发出提示，前端启动后补取
-    last_update_alert: Mutex<Option<Value>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -476,48 +474,6 @@ pub fn lx_inited(
 }
 
 #[tauri::command]
-pub fn lx_update_alert(
-    window: tauri::Window,
-    app: tauri::AppHandle,
-    state: State<'_, SourceState>,
-    data: Value,
-) -> Result<(), String> {
-    ensure_sandbox(&window)?;
-    // 洛雪契约：log 必填，超长截断；updateUrl 仅接受 http/https，非法则丢弃
-    let log = data.get("log").and_then(Value::as_str).unwrap_or("").trim();
-    if log.is_empty() {
-        trace_lx("UPDATE_ALERT ignored: missing log");
-        return Ok(());
-    }
-    let mut log = log.to_string();
-    if log.chars().count() > 1024 {
-        log = log.chars().take(1024).collect::<String>() + "...";
-    }
-    let update_url = data
-        .get("updateUrl")
-        .and_then(Value::as_str)
-        .filter(|url| {
-            url.len() <= 1024 && (url.starts_with("http://") || url.starts_with("https://"))
-        })
-        .unwrap_or("");
-    trace_lx(&format!("UPDATE_ALERT log={log} url={update_url}"));
-    let payload = json!({ "log": log, "updateUrl": update_url });
-    // 音源常在初始化时即发出提示，此时前端监听可能尚未就绪，先缓存供前端启动后补取
-    *state.last_update_alert.lock().unwrap() = Some(payload.clone());
-    let _ = app.emit("source-update-alert", payload);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn get_update_alert(
-    window: tauri::Window,
-    state: State<'_, SourceState>,
-) -> Result<Option<Value>, String> {
-    ensure_main(&window)?;
-    Ok(state.last_update_alert.lock().unwrap().take())
-}
-
-#[tauri::command]
 pub fn lx_error(
     window: tauri::Window,
     state: State<'_, SourceState>,
@@ -736,7 +692,6 @@ fn activate_source(
 ) -> Result<Value, String> {
     *state.inited.lock().unwrap() = None;
     *state.last_error.lock().unwrap() = None;
-    *state.last_update_alert.lock().unwrap() = None;
     state.waiters.lock().unwrap().clear();
     // 先清掉可能残留的待执行脚本，防止已停用/删除的音源在沙箱就绪后被意外执行
     *state.pending_code.lock().unwrap() = None;
@@ -1036,7 +991,6 @@ pub fn remove_api(
         save_active_source(&app, None);
         *state.inited.lock().unwrap() = None;
         *state.last_error.lock().unwrap() = None;
-        *state.last_update_alert.lock().unwrap() = None;
         state.waiters.lock().unwrap().clear();
         reset_sandbox(&app)?;
     }
@@ -1073,7 +1027,6 @@ pub fn deactivate_api(
     write_active_source(&app, ACTIVE_SOURCE_OFF);
     *state.inited.lock().unwrap() = None;
     *state.last_error.lock().unwrap() = None;
-    *state.last_update_alert.lock().unwrap() = None;
     state.waiters.lock().unwrap().clear();
     reset_sandbox(&app)?;
     Ok(())

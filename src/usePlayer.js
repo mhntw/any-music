@@ -32,6 +32,11 @@ import { createQueueStore } from './useQueue.js'
 // 直链有时效（酷我通常在几十分钟内失效），超过 10 分钟重新解析
 const RESOLVE_TTL = 10 * 60 * 1000
 
+// B站兜底线路记忆：跨会话记住上次成功匹配的视频，避免每天重新搜索匹配
+const BILI_ROUTE_KEY = 'any-music-bili-routes'
+const BILI_ROUTE_TTL = 30 * 24 * 60 * 60 * 1000
+const BILI_ROUTE_LIMIT = 2000
+
 // 播放链路：播放队列、音频元素控制、播放地址解析与兜底。
 // 界面状态（error/sourceResult/settings 等）仍由 App.vue 持有，通过参数注入。
 export function usePlayer(options = {}) {
@@ -89,6 +94,67 @@ export function usePlayer(options = {}) {
 
   let playSeq = 0
   let audioRetriedId = ''
+
+  function loadBiliRoutes() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(BILI_ROUTE_KEY) || '{}')
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    } catch (_) {
+      return {}
+    }
+  }
+
+  const biliRoutes = loadBiliRoutes()
+
+  function pruneBiliRoutes() {
+    const now = Date.now()
+    for (const [key, item] of Object.entries(biliRoutes)) {
+      if (!item?.bvid || !item.at || now - item.at > BILI_ROUTE_TTL) delete biliRoutes[key]
+    }
+    const overflow = Object.keys(biliRoutes).length - BILI_ROUTE_LIMIT
+    if (overflow <= 0) return
+    Object.entries(biliRoutes)
+      .sort((left, right) => (left[1].at || 0) - (right[1].at || 0))
+      .slice(0, overflow)
+      .forEach(([key]) => delete biliRoutes[key])
+  }
+
+  function getBiliRoute(track) {
+    const key = resolvedKey(track)
+    const item = biliRoutes[key]
+    if (!item?.bvid) return null
+    if (Date.now() - (item.at || 0) > BILI_ROUTE_TTL) {
+      delete biliRoutes[key]
+      return null
+    }
+    return item
+  }
+
+  function rememberBiliRoute(track, match) {
+    if (!match?.songmid) return
+    const key = resolvedKey(track)
+    const prev = biliRoutes[key]
+    const now = Date.now()
+    // 一小时内重复播放同一首时只在内存里刷新，避免每次切歌都同步重写整个映射
+    const keepAt = prev && now - (prev.at || 0) < 60 * 60 * 1000
+    biliRoutes[key] = {
+      bvid: match.songmid,
+      title: match.name || '',
+      singer: match.singer || '',
+      interval: match.interval || '',
+      at: keepAt ? prev.at : now,
+    }
+    pruneBiliRoutes()
+    if (keepAt) return
+    saveJson(BILI_ROUTE_KEY, biliRoutes)
+  }
+
+  function forgetBiliRoute(track) {
+    const key = resolvedKey(track)
+    if (!biliRoutes[key]) return
+    delete biliRoutes[key]
+    saveJson(BILI_ROUTE_KEY, biliRoutes)
+  }
 
   function getResolvedEntry(track) {
     const key = resolvedKey(track)
@@ -169,6 +235,11 @@ export function usePlayer(options = {}) {
   const SOURCE_BREAK_AFTER = 3
   // 梯度退避，封顶 6 小时；每次冷却结束只放行一次半开试探
   const SOURCE_BREAK_STEPS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000]
+  // 第三方音源常常“时好时坏”，连续失败会被一次成功清零；
+  // 再用最近 10 分钟的失败率兜底，避免一直在成功/超时之间反复等待
+  const SOURCE_FAIL_WINDOW = 10 * 60 * 1000
+  const SOURCE_FAIL_WINDOW_MIN = 4
+  const SOURCE_FAIL_WINDOW_RATE = 0.5
   // 音源独立超时：超时即放弃并切 B站，不再拖到整体预算耗尽
   const SOURCE_TIMEOUT = 3500
   // B站兜底整体预算：断网时避免在搜索上白等
@@ -176,6 +247,9 @@ export function usePlayer(options = {}) {
   let sourceFailStreak = 0
   let sourceBreakLevel = 0
   let sourceBreakUntil = 0
+  let sourceHistory = []
+  // 刚恢复后的短暂观察期：避免一次成功后又因窗口里的旧失败立刻再次熔断
+  let sourceGraceUntil = 0
 
   function withTimeout(promise, ms, message = '请求超时') {
     let timer
@@ -203,18 +277,43 @@ export function usePlayer(options = {}) {
     sourceBreakUntil = 0
     return false
   }
+  function pruneSourceHistory(now = Date.now()) {
+    sourceHistory = sourceHistory.filter(item => now - item.at <= SOURCE_FAIL_WINDOW)
+    if (sourceHistory.length > 20) sourceHistory = sourceHistory.slice(-20)
+  }
   // 只统计基础设施类失败（超时、网络、脚本异常、坏地址），版权或空结果不算
   function noteSourceHardFailure() {
+    const now = Date.now()
+    sourceHistory.push({ at: now, ok: false })
+    pruneSourceHistory(now)
     sourceFailStreak += 1
-    if (sourceFailStreak < SOURCE_BREAK_AFTER) return
+    // 连续失败没到阈值时，再看最近窗口的失败率，覆盖“失败一次、成功一次”的情况
+    const fails = sourceHistory.filter(item => !item.ok).length
+    const rateBad =
+      now >= sourceGraceUntil &&
+      sourceHistory.length >= SOURCE_FAIL_WINDOW_MIN &&
+      fails / sourceHistory.length >= SOURCE_FAIL_WINDOW_RATE
+    if (sourceFailStreak < SOURCE_BREAK_AFTER && !rateBad) return
     const wait = SOURCE_BREAK_STEPS[Math.min(sourceBreakLevel, SOURCE_BREAK_STEPS.length - 1)]
     sourceBreakUntil = Date.now() + wait
     sourceBreakLevel = Math.min(sourceBreakLevel + 1, SOURCE_BREAK_STEPS.length - 1)
   }
+  // 单次成功只记录，不清空历史，避免一次侥幸成功让不稳定的音源立刻恢复全量请求
+  function recordSourceSuccess() {
+    sourceFailStreak = 0
+    sourceBreakLevel = 0
+    sourceBreakUntil = 0
+    sourceGraceUntil = Date.now() + 2 * 60 * 1000
+    sourceHistory.push({ at: Date.now(), ok: true })
+    pruneSourceHistory()
+  }
+  // 切换/重新加载音源时清空历史，旧音源的失败不能算到新音源头上
   function resetSourceHealth() {
     sourceFailStreak = 0
     sourceBreakLevel = 0
     sourceBreakUntil = 0
+    sourceGraceUntil = 0
+    sourceHistory = []
   }
   function markProbeFailed(track, provider) {
     if (probeFailures.size >= 200) {
@@ -235,11 +334,12 @@ export function usePlayer(options = {}) {
     return String(err)
   }
   // 探测命令本身超时/网络异常时放行，交给播放器判断，避免误杀可用地址
-  async function urlPlayable(track, provider, url) {
+  // markFailure=false 用于试探记住的兜底线路：失败只清记忆，不能连带封掉 B站备用源
+  async function urlPlayable(track, provider, url, markFailure = true) {
     if (!url) return false
     try {
       const ok = await invoke('probe_audio_url', { url })
-      if (!ok) markProbeFailed(track, provider)
+      if (!ok && markFailure) markProbeFailed(track, provider)
       return ok
     } catch (_) {
       return true
@@ -290,13 +390,49 @@ export function usePlayer(options = {}) {
       const cached = getResolvedEntry(track)
       if (!force && cached) return { url: cached.url, via: cached.via || 'B站（缓存）', quality: 'B站音频' }
       if (probeSkipped(track, 'bili')) throw new Error('B站音频暂时不可用，请稍后重试')
+      // resolve_bili_url 内部已校验上游音频流，这里不再重复探测
       const url = await invoke('resolve_bili_url', { bvid: track.songmid, name: track.name || '' })
-      if (!(await urlPlayable(track, 'bili', url))) throw new Error('B站音频无法播放，请稍后重试')
       setResolvedUrl(track, url, 'B站')
       return { url, via: 'B站', quality: 'B站音频' }
     }
     const cached = getResolvedEntry(track)
     if (!force && cached) return { url: cached.url, via: cached.via || '缓存', quality: '缓存' }
+
+    // 上次靠 B站兜底播放的歌，直接用记住的视频取流，省去搜索匹配的等待。
+    // 但酷我/网易云歌曲在音源健康时仍先走在线线路：记忆只用于提速，
+    // 不能把一次临时故障固化成长期音质降级。
+    const rememberedBili = getBiliRoute(track)
+    const preferOnline = ['kw', 'wy'].includes(track?.source) &&
+      Boolean(getActiveId()) &&
+      !sourceCircuitOpen()
+    if (rememberedBili && !preferOnline && !probeSkipped(track, 'bili')) {
+      try {
+        // 记住的线路仍做一次轻量探测：命中坏视频时在解析阶段就回退，
+        // 不要等用户看到播放失败；探测失败不连带封掉 B站备用源
+        const url = await invoke('resolve_bili_url', {
+          bvid: rememberedBili.bvid,
+          name: rememberedBili.title || track.name || '',
+        })
+        if (!(await urlPlayable(track, 'bili', url, false))) throw new Error('记住的B站线路不可用')
+        setResolvedUrl(track, url, 'B站备用源')
+        biliFallbackInfo.value[resolvedKey(track)] = {
+          title: rememberedBili.title,
+          singer: rememberedBili.singer,
+          interval: rememberedBili.interval,
+          bvid: rememberedBili.bvid,
+        }
+        rememberBiliRoute(track, {
+          songmid: rememberedBili.bvid,
+          name: rememberedBili.title,
+          singer: rememberedBili.singer,
+          interval: rememberedBili.interval,
+        })
+        sourceResult.value = `已自动切换到 B站：${rememberedBili.title} · ${rememberedBili.singer}（${rememberedBili.interval}）`
+        return { url, via: `B站备用源：${rememberedBili.title}`, quality: 'B站音频' }
+      } catch (_) {
+        forgetBiliRoute(track)
+      }
+    }
 
     const quality = pickQuality(track)
     const isKw = track.source === 'kw'
@@ -351,7 +487,7 @@ export function usePlayer(options = {}) {
               // 音源常 302 到 HTTP CDN，先解析最终 https 地址，
               // 避免 WebView 按混合内容拦截后出现“显示播放但没进度”
               const audioUrl = await invoke('resolve_audio_url', { url: parsed.url })
-              if (getActiveId() === sourceAt) resetSourceHealth()
+              if (getActiveId() === sourceAt) recordSourceSuccess()
               setResolvedUrl(track, audioUrl, '音源')
               clearBiliFallbackInfo(track)
               return { url: audioUrl, via: '音源', quality: parsed.quality || quality }
@@ -367,7 +503,7 @@ export function usePlayer(options = {}) {
         if (isTimeoutError(sourceErr)) {
           request.then(
             () => {
-              if (getActiveId() === sourceAt) resetSourceHealth()
+              if (getActiveId() === sourceAt) recordSourceSuccess()
             },
             () => {
               if (getActiveId() === sourceAt) noteSourceHardFailure()
@@ -423,6 +559,28 @@ export function usePlayer(options = {}) {
     return items
   }
 
+  function collectBiliHits(track, items, relaxed) {
+    const hits = []
+    for (const item of items) {
+      if (isBadBiliTitle(item.name)) continue
+      const hit = scoreBiliCandidate(track, item, { relaxed })
+      if (hit) hits.push(hit)
+    }
+    return hits
+  }
+
+  function rankBiliHits(hits, minScore) {
+    hits.sort((left, right) => right.score - left.score)
+    const unique = []
+    for (const hit of hits) {
+      // 分数过低宁可不播，避免配错歌
+      if (hit.score < minScore) continue
+      if (!unique.some(item => item.songmid === hit.item.songmid)) unique.push(hit.item)
+      if (unique.length >= 3) break
+    }
+    return unique
+  }
+
   // 酷我/音源都解析不到时，按「歌名 + 时长」在 B站找同一首歌，时长差越小越优先
   async function findBiliFallback(track) {
     const name = songNameVariants(track?.name, track?.singer)[0] || cleanMatchName(track?.name)
@@ -433,29 +591,28 @@ export function usePlayer(options = {}) {
       Boolean,
     )
 
-    const hits = []
     const duration = biliDurationParam(track?.interval)
     const lists = await Promise.allSettled(
       keywords.map(word => searchBiliForFallback(word, duration)),
     )
+    const items = []
     for (const result of lists) {
       if (result.status !== 'fulfilled') continue
-      for (const item of result.value) {
-        if (isBadBiliTitle(item.name)) continue
-        const hit = scoreBiliCandidate(track, item)
-        if (hit) hits.push(hit)
-      }
+      items.push(...result.value)
     }
-    if (!hits.length) return null
-    hits.sort((left, right) => right.score - left.score)
-    const unique = []
-    for (const hit of hits) {
-      // 分数过低宁可不播，避免配错歌
-      if (hit.score < 60) continue
-      if (!unique.some(item => item.songmid === hit.item.songmid)) unique.push(hit.item)
-      if (unique.length >= 3) break
-    }
-    return unique.length ? unique : null
+
+    const strict = rankBiliHits(collectBiliHits(track, items, false), 60)
+    if (strict.length) return strict
+
+    // 严格匹配完全失败后，先用同一批结果放宽评分；
+    // 但仍要求歌手命中或歌名完全一致，避免为了能播而配错歌
+    const relaxed = rankBiliHits(collectBiliHits(track, items, true), 55)
+    if (relaxed.length) return relaxed
+
+    // 仍然没有时，去掉时长过滤做一次更宽的搜索；标题过滤不放宽，伴奏/翻唱/剪辑仍排除
+    const broader = await searchBiliForFallback(keywords[0], null).catch(() => [])
+    const broad = rankBiliHits(collectBiliHits(track, items.concat(broader || []), true), 55)
+    return broad.length ? broad : null
   }
 
   // 没匹配到的结果也缓存，避免重试、切歌时反复请求 B站搜索
@@ -489,6 +646,7 @@ export function usePlayer(options = {}) {
             if (cancelled()) return null
             if (!(await urlPlayable(track, 'bili', url))) continue
             if (cancelled()) return null
+            rememberBiliRoute(track, match)
             setResolvedUrl(track, url, 'B站备用源')
             biliFallbackInfo.value[resolvedKey(track)] = {
               title: match.name,
@@ -528,8 +686,8 @@ export function usePlayer(options = {}) {
     } catch (e) {
       if (seq !== playSeq) return
       resolvingTrack.value = null
-      // 图标可能已按点击意图先切成暂停，解析失败时恢复
-      isPlaying.value = false
+      // 解析失败时旧音频可能还在播放，图标要跟随真实播放状态，不能一律显示成暂停
+      isPlaying.value = Boolean(audio.value) && !audio.value.paused
       error.value = '无法解析播放地址：' + friendlyError(e)
       sourceResult.value = error.value
       return
@@ -567,6 +725,8 @@ export function usePlayer(options = {}) {
       if (seq !== playSeq || e?.name === 'AbortError') return
       // 只有明确的格式/编码不支持才标记来源失败，网络抖动等临时错误不做误判
       if (e?.name === 'NotSupportedError') markUnsupportedSource(track, resolved.via)
+      // B站兜底线路播放失败时清掉记忆，重试回到完整解析链重新选候选
+      if (String(resolved.via || '').startsWith('B站备用源')) forgetBiliRoute(track)
       // 直链可能已过期：清掉缓存重解析一次
       clearResolvedUrl(track)
       try {
@@ -596,6 +756,8 @@ export function usePlayer(options = {}) {
     if (audio.value.error?.code === 4) {
       markUnsupportedSource(track, getResolvedEntry(track)?.via)
     }
+    // B站兜底线路播放失败时清掉记忆，重试回到完整解析链重新选候选
+    if (String(getResolvedEntry(track)?.via || '').startsWith('B站备用源')) forgetBiliRoute(track)
     if (audioRetriedId === track.id) {
       isPlaying.value = false
       error.value = '无法播放：音频加载失败'
@@ -662,11 +824,42 @@ export function usePlayer(options = {}) {
     return nextQueueIndex(currentIndex.value, step, playingList.value.length)
   }
 
-  function skip(step) {
+  async function isLocalTrackMissing(track) {
+    if (track?.source !== 'local' || !track.path) return false
+    try {
+      const missing = await invoke('check_local_paths', { paths: [track.path] })
+      return Array.isArray(missing) && missing.includes(track.path)
+    } catch (_) {
+      return false
+    }
+  }
+
+  // 切歌时跳过已缺失的本地文件，避免在列表末尾绕回时直接报“文件不存在”
+  async function findPlayableIndex(start, step, length, list) {
+    let index = start
+    for (let i = 0; i < length; i++) {
+      if (!(await isLocalTrackMissing(list[index]))) return index
+      index = nextQueueIndex(index, step, length)
+    }
+    return -1
+  }
+
+  async function skip(step) {
+    const seq = playSeq
+    const trackAtStart = current.value
     if (!current.value && lastTrack.value) {
       // 队列还在时（例如取消收藏了当前曲）按队列继续切歌，不要重建单曲队列
       if (playingList.value.length) {
-        void play(nextTrackIndex(step), playingList.value)
+        const list = playingList.value
+        const next = await findPlayableIndex(
+          nextQueueIndex(currentIndex.value, step, list.length),
+          step,
+          list.length,
+          list,
+        )
+        // 检查期间用户可能已经点了别的歌，旧切歌必须放弃，不能覆盖新选择
+        if (seq !== playSeq || current.value !== trackAtStart) return
+        if (next >= 0) void play(next, list)
         return
       }
       const list = [lastTrack.value]
@@ -677,12 +870,15 @@ export function usePlayer(options = {}) {
     }
     const list = playingList.value
     if (!list.length) return
-    const next = nextTrackIndex(step)
+    const next = await findPlayableIndex(nextTrackIndex(step), step, list.length, list)
+    if (seq !== playSeq || current.value !== trackAtStart) return
     if (next < 0) return
     void play(next, list)
   }
 
-  function onEnded() {
+  async function onEnded() {
+    // 用户已经点了新歌、正在解析时，旧音频的 ended 事件不能再去切歌
+    if (resolvingTrack.value) return
     if (settings.value.playMode === 'singleLoop') {
       if (!audio.value) return
       audio.value.currentTime = 0
@@ -691,15 +887,22 @@ export function usePlayer(options = {}) {
       })
       return
     }
-    // 顺序播放：放完列表最后一首就停止
-    const next = nextSequentialIndex(currentIndex.value, playingList.value.length)
+    const seq = playSeq
+    const trackAtStart = current.value
+    // 顺序播放：放完列表最后一首就停止，途中缺失的本地文件直接跳过
+    const list = playingList.value
+    let next = nextSequentialIndex(currentIndex.value, list.length)
+    while (next >= 0 && (await isLocalTrackMissing(list[next]))) {
+      next = nextSequentialIndex(next, list.length)
+    }
+    if (seq !== playSeq || current.value !== trackAtStart) return
     if (next < 0) {
       isPlaying.value = false
       // 队列放完后清掉猜你喜欢标记，再点卡片会重新挑选
       clearGuessQueue()
       return
     }
-    void play(next, playingList.value)
+    void play(next, list)
   }
 
   function seekBy(delta) {
@@ -709,10 +912,11 @@ export function usePlayer(options = {}) {
     currentTime.value = audio.value.currentTime
   }
 
-  function onSeekInput(event) {
+  // 进度条滑块是 0~1000 的比例值，换算成实际播放时间
+  function seekToValue(value) {
     const total = duration.value
     if (!audio.value || !Number.isFinite(total) || total <= 0) return
-    audio.value.currentTime = (Number(event.target.value) / 1000) * total
+    audio.value.currentTime = (Number(value) / 1000) * total
     currentTime.value = audio.value.currentTime
   }
 
@@ -850,7 +1054,7 @@ export function usePlayer(options = {}) {
     togglePlay,
     skip,
     seekBy,
-    onSeekInput,
+    seekToValue,
     onTimeUpdate,
     onLoadedMetadata,
     onEnded,

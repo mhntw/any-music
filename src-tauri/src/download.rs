@@ -2,7 +2,7 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::io::Write;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
 use crate::{ensure_main, http_client};
@@ -84,11 +84,8 @@ pub async fn download_music(
     album: Option<String>,
 ) -> Result<String, String> {
     ensure_main(&window)?;
-    state
-        .tasks
-        .lock()
-        .map_err(|_| "下载状态不可用".to_string())?
-        .insert(task_id.clone());
+    // 这里不能把 task_id 写进取消集合：集合里的条目表示“已请求取消”，
+    // 写入后下载循环会立刻判定为已取消，导致任务刚创建就被自动取消。
     let _cancel_guard = CancelTaskGuard {
         tasks: &state.tasks,
         task_id: task_id.clone(),
@@ -142,6 +139,7 @@ pub async fn download_music(
         }
     };
     let mut received: u64 = 0;
+    let mut last_progress_at = Instant::now();
     let mut failure: Option<String> = None;
     let is_cancelled = || {
         state
@@ -173,10 +171,16 @@ pub async fn download_music(
                     break;
                 }
                 received += chunk.len() as u64;
-                let _ = app.emit(
-                    "download-progress",
-                    json!({ "taskId": task_id, "received": received, "total": total }),
-                );
+                // 每个 chunk 都发事件会让大文件产生上千次 IPC 和界面重渲染，
+                // 这里按 200ms 节流，最后一块仍然补发一次，保证百分比能到 100
+                let finished = total > 0 && received >= total;
+                if finished || last_progress_at.elapsed() >= Duration::from_millis(200) {
+                    last_progress_at = Instant::now();
+                    let _ = app.emit(
+                        "download-progress",
+                        json!({ "taskId": task_id, "received": received, "total": total }),
+                    );
+                }
             }
             Ok(None) => break,
             Err(err) => {

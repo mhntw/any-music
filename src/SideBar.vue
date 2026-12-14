@@ -21,7 +21,7 @@ const emit = defineEmits(['search', 'list', 'dismiss'])
         :class="{ active: activeNav === 'search' }"
         @click="emit('search')"
       >
-        <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home" /></svg>
+        <svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-compass" /></svg>
         发现音乐
       </button>
       <button

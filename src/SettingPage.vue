@@ -1,4 +1,5 @@
 <script setup>
+import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import SourceSettings from './SourceSettings.vue'
 
@@ -28,6 +29,38 @@ const isAndroid = document.documentElement.dataset.os === 'android'
 function openSourceRepo() {
   void invoke('open_external_url', { url: 'https://github.com/mhntw/any-music' }).catch(() => {})
 }
+
+// 检查更新：只查 GitHub 最新发布版本，有新版时给出下载页，不在应用内静默下载安装
+const checkingUpdate = ref(false)
+const updateStatus = ref('')
+const updateUrl = ref('')
+
+async function checkAppUpdate() {
+  if (checkingUpdate.value) return
+  checkingUpdate.value = true
+  updateStatus.value = '正在检查更新…'
+  updateUrl.value = ''
+  try {
+    const info = await invoke('check_app_update')
+    if (info.hasUpdate) {
+      updateStatus.value = `发现新版本 ${info.latest}（当前 ${info.current}）`
+      updateUrl.value = info.url || ''
+    } else if (info.latest) {
+      updateStatus.value = `已是最新版本 ${info.current}`
+    } else {
+      updateStatus.value = '暂未找到发布版本'
+    }
+  } catch (err) {
+    updateStatus.value = String(err)
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+
+function openUpdatePage() {
+  if (!updateUrl.value) return
+  void invoke('open_external_url', { url: updateUrl.value }).catch(() => {})
+}
 </script>
 
 <template>
@@ -43,7 +76,7 @@ function openSourceRepo() {
             :checked="settings.trayLyric"
             @change="updateSetting('trayLyric', $event.target.checked)"
           />
-          <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
+          <span class="lx-check-box"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
           <span class="lx-check-label">菜单栏歌词<span class="lx-check-desc">macOS 菜单栏显示当前歌词</span></span>
         </label>
         <label class="lx-check">
@@ -52,7 +85,7 @@ function openSourceRepo() {
             :checked="settings.coverBackground"
             @change="updateSetting('coverBackground', $event.target.checked)"
           />
-          <span class="lx-check-box"><svg class="icon" viewBox="0 32 448 448" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
+          <span class="lx-check-box"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
           <span class="lx-check-label">封面动态背景<span class="lx-check-desc">跟随封面颜色渐变背景</span></span>
         </label>
       </dd>
@@ -86,7 +119,17 @@ function openSourceRepo() {
       <dt>关于</dt>
       <dd>
         <div class="setting-row"><span class="setting-label">名称</span><span class="setting-value">Any Music</span></div>
-        <div class="setting-row"><span class="setting-label">版本</span><span class="setting-value">{{ appVersion }}</span></div>
+        <div class="setting-row">
+          <span class="setting-label">版本</span>
+          <span class="setting-value">
+            {{ appVersion }}
+            <button class="lx-text-btn version-check" type="button" :disabled="checkingUpdate" @click="checkAppUpdate">{{ checkingUpdate ? '检查中…' : '检查更新' }}</button>
+          </span>
+        </div>
+        <p v-if="updateStatus" class="hint">
+          {{ updateStatus }}
+          <a v-if="updateUrl" class="repo-link" href="#" @click.prevent="openUpdatePage">前往下载</a>
+        </p>
         <div class="setting-row"><span class="setting-label">说明</span><span class="setting-value">简洁稳定的音乐播放器，兼容洛雪音乐（LX Music）自定义源脚本格式</span></div>
         <div class="setting-row"><span class="setting-label">作者</span><span class="setting-value">诗和远方</span></div>
         <div class="setting-row"><span class="setting-label">源码</span><a class="setting-value repo-link" href="https://github.com/mhntw/any-music" @click.prevent="openSourceRepo">github.com/mhntw/any-music</a></div>

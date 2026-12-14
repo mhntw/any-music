@@ -110,6 +110,86 @@ pub(crate) fn format_seconds(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdate {
+    current: String,
+    latest: String,
+    has_update: bool,
+    url: String,
+}
+
+// 版本号比较：只比数字段，缺的段按 0 处理（1.2 == 1.2.0，1.10 > 1.9）
+fn version_gt(a: &str, b: &str) -> bool {
+    let parse = |value: &str| -> Vec<u64> {
+        value
+            .split(|ch: char| !ch.is_ascii_digit())
+            .filter(|part| !part.is_empty())
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    let (left, right) = (parse(a), parse(b));
+    for index in 0..left.len().max(right.len()) {
+        let x = left.get(index).copied().unwrap_or(0);
+        let y = right.get(index).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// 检查更新：只查 GitHub 最新发布版本并给出下载页，不在应用内静默下载安装
+#[tauri::command]
+async fn check_app_update(app: tauri::AppHandle) -> Result<AppUpdate, String> {
+    let current = app.package_info().version.to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("Any Music")
+        .build()
+        .map_err(|err| format!("网络初始化失败：{err}"))?;
+    let response = client
+        .get("https://api.github.com/repos/mhntw/any-music/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|err| format!("检查更新失败：{err}"))?;
+    // 仓库还没有任何发布版本时 GitHub 返回 404，按“暂无发布”处理而不是报错
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(AppUpdate {
+            current,
+            latest: String::new(),
+            has_update: false,
+            url: String::new(),
+        });
+    }
+    if !response.status().is_success() {
+        return Err(format!("检查更新失败：HTTP {}", response.status().as_u16()));
+    }
+    let data: Value = response
+        .json()
+        .await
+        .map_err(|err| format!("解析更新信息失败：{err}"))?;
+    let latest = data
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let url = data
+        .get("html_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let has_update = !latest.is_empty() && version_gt(&latest, &current);
+    Ok(AppUpdate {
+        current,
+        latest,
+        has_update,
+        url,
+    })
+}
+
 #[tauri::command]
 fn debug_log(window: tauri::Window, text: String) -> Result<(), String> {
     ensure_main(&window)?;
@@ -373,6 +453,7 @@ pub fn run() {
             source::lx_inited,
             open_external_url,
             reveal_path,
+            check_app_update,
             source::lx_error,
             source::get_source_error,
             source::lx_ready,

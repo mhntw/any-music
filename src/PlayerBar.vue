@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { formatTime } from './utils'
 
 // 底栏播放器：只负责展示与转发操作，播放状态与解析逻辑仍在 App.vue / usePlayer 里。
@@ -41,6 +41,21 @@ const emit = defineEmits([
 const currentTime = computed(() => props.time.currentTime.value)
 const duration = computed(() => props.time.duration.value)
 const progressPercent = computed(() => props.time.progressPercent.value)
+
+// 点亮喜欢时给一次反馈：红心弹一下 + 一圈扩散；取消喜欢不播放
+const burst = ref(false)
+let burstTimer = null
+watch(
+  () => props.favorite,
+  (now, before) => {
+    if (!now || before) return
+    clearTimeout(burstTimer)
+    burst.value = true
+    burstTimer = setTimeout(() => {
+      burst.value = false
+    }, 560)
+  },
+)
 </script>
 
 <template>
@@ -90,12 +105,13 @@ const progressPercent = computed(() => props.time.progressPercent.value)
         <button
           type="button"
           class="bar-btn fav"
-          :class="{ active: favorite }"
+          :class="{ active: favorite, burst }"
           :aria-label="favorite ? '取消喜欢' : '喜欢'"
           :data-tip="favorite ? '取消喜欢' : '喜欢'"
           @click="emit('toggle-favorite')"
         >
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="favorite ? '#icon-heart-solid' : '#icon-heart'" /></svg>
+          <span v-if="burst" class="heart-burst" aria-hidden="true"></span>
         </button>
         <button
           type="button"
@@ -108,7 +124,7 @@ const progressPercent = computed(() => props.time.progressPercent.value)
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-comment" /></svg>
         </button>
         <button type="button" class="bar-btn" :aria-label="`播放模式：${mode.label}`" :data-tip="mode.label" @click.stop="emit('cycle-mode')">
-          <svg class="icon" :viewBox="mode.box" aria-hidden="true"><use :href="mode.icon" /></svg>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="mode.icon" /></svg>
         </button>
         <button
           type="button"
@@ -118,7 +134,7 @@ const progressPercent = computed(() => props.time.progressPercent.value)
           data-tip="播放队列"
           @click.stop="emit('toggle-queue')"
         >
-          <svg class="icon" viewBox="2 4 20 16" aria-hidden="true"><use href="#icon-queue" /></svg>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-queue" /></svg>
         </button>
         <div class="volume">
           <button
@@ -128,7 +144,7 @@ const progressPercent = computed(() => props.time.progressPercent.value)
             :data-tip="muted ? '取消静音' : '静音'"
             @click.stop="emit('toggle-mute')"
           >
-            <svg class="icon" viewBox="2.5 2.5 19 19" aria-hidden="true"><use :href="muted || volume === 0 ? '#icon-volume-mute' : '#icon-volume'" /></svg>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="muted || volume === 0 ? '#icon-volume-mute' : '#icon-volume'" /></svg>
           </button>
           <input
             class="volume-range"

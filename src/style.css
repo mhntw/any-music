@@ -598,6 +598,8 @@ button:disabled { cursor: default; }
 .lx-text-btn:hover:not(:disabled) { color: var(--primary-text); text-decoration: underline; }
 .lx-text-btn:focus-visible { outline: 1px solid var(--primary); outline-offset: 2px; }
 .lx-text-btn:disabled { color: var(--font-muted); opacity: .5; cursor: default; }
+/* 关于页：检查更新按钮贴在版本号后面 */
+.version-check { margin-left: 10px; }
 
 /* 弹窗通用 */
 /* 原生 dialog 作为弹窗容器：Esc、焦点、背景 inert 都交给浏览器 */
@@ -766,6 +768,27 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 .bar-btn:active .icon { opacity: 1; }
 .bar-btn.fav:hover { color: var(--love); }
 .bar-btn.fav.active { color: var(--love); }
+/* 点亮喜欢：红心弹一下 + 一圈红色涟漪，取消喜欢不触发 */
+.bar-btn.fav.burst .icon { animation: heart-pop .42s cubic-bezier(.2, 1.5, .45, 1); }
+.heart-burst {
+  position: absolute; left: 50%; top: 50%;
+  width: 22px; height: 22px; margin: -11px 0 0 -11px;
+  border-radius: 50%; border: 1.5px solid var(--love);
+  pointer-events: none;
+  animation: heart-ring .55s ease-out forwards;
+}
+@keyframes heart-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.35); }
+  100% { transform: scale(1); }
+}
+@keyframes heart-ring {
+  0% { opacity: .7; transform: scale(.55); }
+  100% { opacity: 0; transform: scale(1.9); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar-btn.fav.burst .icon, .heart-burst { animation: none; }
+}
 /* 悬停提示：原生 title 在 WebView 里要停留 1 秒以上才出现，这里用纯 CSS 立即显示 */
 [data-tip] { position: relative; }
 [data-tip]::after {

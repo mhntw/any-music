@@ -3,9 +3,10 @@ import { invoke } from '@tauri-apps/api/core'
 import { lyricLineIndex, parseLrcText } from './match'
 import { resolvedKey } from './utils'
 
+// 播放模式图标取自 Lucide（ISC），全部使用 24×24 网格，不再需要单独补偿 viewBox
 const PLAY_MODES = [
-  { id: 'list', label: '顺序播放', icon: '#icon-list-order', box: '0 0 24 24' },
-  { id: 'singleLoop', label: '单曲循环', icon: '#icon-single-loop', box: '2.5 2.5 19 19' },
+  { id: 'list', label: '顺序播放', icon: '#icon-list-order' },
+  { id: 'singleLoop', label: '单曲循环', icon: '#icon-single-loop' },
 ]
 
 // 当前播放展示：封面、来源标记、歌词定位、进度与播放模式。

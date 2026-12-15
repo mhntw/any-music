@@ -16,10 +16,16 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
   const sourceUpdates = ref([])
   const updatingSourceId = ref('')
   const checkingSourceUpdates = ref(false)
+  // 行内单独检查更新时记录正在检查的音源，按钮只在这一行显示「检查中」
+  const checkingSourceId = ref('')
   const activeId = ref(null)
   const onlineUrl = ref('')
   const importingOnline = ref(false)
   const pendingRemoveId = ref(null)
+  // 「修改音源地址」行内编辑：editingId 为正在编辑的音源，editingUrl 为输入框内容
+  const editingId = ref('')
+  const editingUrl = ref('')
+  const savingSourceUrl = ref(false)
 
   const pendingSourceUpdates = new Map()
   let sourceUpdateChecking = false
@@ -152,17 +158,16 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
     }
   }
 
-  // 自动检查在线导入的音源是否有新脚本；不弹窗，只在音源名称后显示“可更新”
-  async function checkSourceUpdates(force = false) {
+  // 启动后自动检查在线导入的音源是否有新脚本；不弹窗，只在音源名称后显示“可更新”。
+  // 手动检查改成了行内按钮（checkSourceUpdateOne），这里只保留 12 小时的自动检查
+  async function checkSourceUpdates() {
     if (sourceUpdateChecking) return
     const targets = apiList.value.filter(item => item.sourceUrl)
     if (!targets.length) return
-    if (!force) {
-      try {
-        const last = Number(localStorage.getItem(SOURCE_UPDATE_CHECK_AT) || 0)
-        if (Date.now() - last < 12 * 60 * 60 * 1000) return
-      } catch (_) {}
-    }
+    try {
+      const last = Number(localStorage.getItem(SOURCE_UPDATE_CHECK_AT) || 0)
+      if (Date.now() - last < 12 * 60 * 60 * 1000) return
+    } catch (_) {}
     sourceUpdateChecking = true
     checkingSourceUpdates.value = true
     const updates = []
@@ -194,28 +199,13 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
     }
   }
 
-  // 手动检查：忽略 12 小时间隔，仅对保存了在线地址的音源生效
-  async function checkSourceUpdatesManually() {
-    if (checkingSourceUpdates.value) return
-    const targets = apiList.value.filter(item => item.sourceUrl)
-    if (!targets.length) {
-      sourceResult.value = '当前音源没有保存导入地址，无法检查更新'
-      return
-    }
-    sourceResult.value = '正在检查音源更新…'
-    await checkSourceUpdates(true)
-    sourceResult.value = sourceUpdates.value.length
-      ? `发现 ${sourceUpdates.value.length} 个音源可更新`
-      : '检查完成，暂未发现更新'
-  }
-
   // 点击“可更新”后只替换已保存的脚本；不在这里执行新脚本
   async function applySourceUpdate(id) {
     const pending = pendingSourceUpdates.get(id)
     if (!pending || updatingSourceId.value) return
     updatingSourceId.value = id
     try {
-      const result = await invoke('update_api', { id, code: pending.code })
+      const result = await invoke('update_api', { id, code: pending.code, sourceUrl: null })
       apiList.value = result.apiList
       pendingSourceUpdates.delete(id)
       sourceUpdates.value = sourceUpdates.value.filter(item => item.id !== id)
@@ -228,6 +218,106 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
       sourceResult.value = '更新音源失败：' + friendlyError(e)
     } finally {
       updatingSourceId.value = ''
+    }
+  }
+
+  // 单个音源的检查更新：只查这一行保存的地址，结果直接落在音源状态行
+  async function checkSourceUpdateOne(id) {
+    const item = apiList.value.find(entry => entry.id === id)
+    if (!item) return
+    if (!item.sourceUrl) {
+      sourceResult.value = '该音源没有保存导入地址，无法检查更新'
+      return
+    }
+    if (checkingSourceUpdates.value) return
+    checkingSourceUpdates.value = true
+    checkingSourceId.value = id
+    sourceResult.value = `正在检查「${item.name}」的更新…`
+    try {
+      const code = await invoke('fetch_source', { url: item.sourceUrl })
+      const meta = await invoke('inspect_source', { code })
+      const hash = String(meta?.codeHash || '')
+      const dropPending = () => {
+        pendingSourceUpdates.delete(id)
+        sourceUpdates.value = sourceUpdates.value.filter(entry => entry.id !== id)
+      }
+      if (!hash || hash === item.codeHash) {
+        dropPending()
+        sourceResult.value = `「${item.name}」已是最新脚本`
+        return
+      }
+      pendingSourceUpdates.set(id, { code })
+      if (!sourceUpdates.value.some(entry => entry.id === id)) {
+        sourceUpdates.value = [
+          ...sourceUpdates.value,
+          { id, name: meta?.name || item.name, version: meta?.version || '' },
+        ]
+      }
+      sourceResult.value = `「${item.name}」有新版本，点击行内「可更新」应用`
+    } catch (e) {
+      sourceResult.value = '检查音源更新失败：' + friendlyError(e)
+    } finally {
+      checkingSourceUpdates.value = false
+      checkingSourceId.value = ''
+    }
+  }
+
+  // 「修改」：行内编辑音源地址，保存时重新下载脚本并替换（启用状态与位置不变）
+  function startEditSource(id) {
+    const item = apiList.value.find(entry => entry.id === id)
+    if (!item) return
+    clearPendingRemove()
+    editingId.value = id
+    editingUrl.value = item.sourceUrl || ''
+    sourceResult.value = ''
+  }
+
+  function setEditingUrl(value) {
+    editingUrl.value = value
+  }
+
+  function cancelEditSource() {
+    editingId.value = ''
+    editingUrl.value = ''
+  }
+
+  async function saveSourceUrl(id) {
+    const url = editingUrl.value.trim()
+    if (!/^https?:\/\//.test(url)) {
+      sourceResult.value = '请输入以 http:// 或 https:// 开头的音源地址'
+      return
+    }
+    if (savingSourceUrl.value) return
+    savingSourceUrl.value = true
+    sourceResult.value = '正在下载音源…'
+    try {
+      const code = await invoke('fetch_source', { url })
+      if (!code.trim()) throw new Error('下载内容为空')
+      const info = await invoke('inspect_source', { code })
+      const domains = Array.isArray(info?.connect) ? info.connect : []
+      const lines = [
+        `名称：${info?.name || '未声明'}`,
+        `版本：${info?.version || '未声明'}`,
+        `访问域名：${domains.length ? domains.join('、') : '未声明 @connect（允许访问任意公网域名）'}`,
+        '',
+        '保存后会用新脚本替换当前音源，启用状态不变；正在播放的歌曲需重新切换音源后生效。确认继续？',
+      ]
+      if (!(await ask(lines.join('\n'), { title: '确认修改音源地址', kind: 'info', okLabel: '保存', cancelLabel: '取消' }))) {
+        sourceResult.value = ''
+        return
+      }
+      const result = await invoke('update_api', { id, code, sourceUrl: url })
+      apiList.value = result.apiList
+      pendingSourceUpdates.delete(id)
+      sourceUpdates.value = sourceUpdates.value.filter(item => item.id !== id)
+      editingId.value = ''
+      editingUrl.value = ''
+      const name = result.apiInfo?.name || '音源'
+      sourceResult.value = `音源「${name}」的地址与脚本已更新，重启或重新切换音源后生效`
+    } catch (e) {
+      sourceResult.value = '修改音源地址失败：' + friendlyError(e)
+    } finally {
+      savingSourceUrl.value = false
     }
   }
 
@@ -311,17 +401,25 @@ export function useSource({ getTrack, clearResolved, resetHealth, clearBiliFallb
     sourceUpdates,
     updatingSourceId,
     checkingSourceUpdates,
+    checkingSourceId,
     activeId,
     onlineUrl,
     importingOnline,
     pendingRemoveId,
+    editingId,
+    editingUrl,
+    savingSourceUrl,
     sourceStatusLabel,
     refreshSourceError,
     loadSources,
     toggleApi,
     importOnline,
+    startEditSource,
+    setEditingUrl,
+    cancelEditSource,
+    saveSourceUrl,
     checkSourceUpdates,
-    checkSourceUpdatesManually,
+    checkSourceUpdateOne,
     applySourceUpdate,
     requestRemoveApi,
   }

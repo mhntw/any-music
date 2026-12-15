@@ -15,7 +15,7 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 use tokio::sync::oneshot;
 
-use crate::{ensure_main, ensure_sandbox, read_body_limited};
+use crate::{ensure_main, ensure_sandbox, error::AppError, error::AppResult, read_body_limited};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -896,7 +896,8 @@ pub fn import_api(
     }))
 }
 
-/// 用同一 id 替换已保存的脚本内容，保留启用状态和导入地址。
+/// 用同一 id 替换已保存的脚本内容，保留启用状态。
+/// 传入 source_url 时同时更新导入地址（用于「修改音源地址」），否则沿用旧地址。
 /// 不在这里执行新脚本：当前音源需要重启或重新切换后才会加载新代码。
 #[tauri::command]
 pub fn update_api(
@@ -904,6 +905,7 @@ pub fn update_api(
     window: tauri::Window,
     id: String,
     code: String,
+    source_url: Option<String>,
 ) -> Result<Value, String> {
     ensure_main(&window)?;
     let mut entries = load_entries(&app);
@@ -912,6 +914,7 @@ pub fn update_api(
         .position(|item| item.id == id)
         .ok_or_else(|| "音源不存在".to_string())?;
     let old = entries[index].clone();
+    let next_url = normalize_source_url(source_url);
     let meta = parse_script_meta(&code);
     let field = |key: &str| -> String {
         meta.get(key)
@@ -949,7 +952,11 @@ pub fn update_api(
             .and_then(Value::as_str)
             .unwrap_or(&code_hash(&code))
             .to_string(),
-        source_url: old.source_url.clone(),
+        source_url: if next_url.is_empty() {
+            old.source_url.clone()
+        } else {
+            next_url
+        },
         code: code.trim().to_string(),
         enabled: old.enabled,
     };
@@ -1101,13 +1108,13 @@ pub async fn source_request(
     state: State<'_, SourceState>,
     action: String,
     info: Value,
-) -> Result<Value, String> {
+) -> AppResult<Value> {
     ensure_main(&window)?;
     if !state.ready.load(Ordering::SeqCst) {
-        return Err("沙箱尚未就绪".to_string());
+        return Err(AppError::new("source_not_ready", "沙箱尚未就绪"));
     }
     if state.active_id.lock().unwrap().is_none() {
-        return Err("未启用任何音源".to_string());
+        return Err(AppError::new("source_not_enabled", "未启用任何音源"));
     }
 
     let source = info
@@ -1131,7 +1138,7 @@ pub async fn source_request(
     );
     if let Err(err) = eval_in_sandbox(&app, &script) {
         state.waiters.lock().unwrap().remove(&key);
-        return Err(err);
+        return Err(err.into());
     }
 
     match tokio::time::timeout(Duration::from_secs(20), receiver).await {
@@ -1139,10 +1146,10 @@ pub async fn source_request(
             validate_source_result(&action, &result)?;
             Ok(result)
         }
-        Ok(Err(_)) => Err("沙箱回传通道已关闭".to_string()),
+        Ok(Err(_)) => Err(AppError::new("source_closed", "沙箱回传通道已关闭")),
         Err(_) => {
             state.waiters.lock().unwrap().remove(&key);
-            Err("音源处理超时（20 秒）".to_string())
+            Err(AppError::new("source_timeout", "音源处理超时（20 秒）"))
         }
     }
 }

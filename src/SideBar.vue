@@ -11,7 +11,6 @@ const emit = defineEmits(['search', 'list', 'dismiss'])
 <template>
   <aside class="aside" @click="emit('dismiss')">
     <button type="button" class="brand" @click="emit('search')">
-      <svg class="icon brand-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-note" /></svg>
       <span class="brand-text">Any Music</span>
     </button>
     <nav class="nav" role="toolbar" aria-label="主导航">

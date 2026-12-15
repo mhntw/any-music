@@ -1,6 +1,7 @@
 mod bili;
 mod cover;
 mod download;
+mod error;
 mod kw;
 mod local;
 mod lyric;
@@ -582,8 +583,22 @@ mod tests {
             { "cid": 22, "part": "晴天" },
             { "cid": 33, "part": "伴奏" }
         ]);
-        assert_eq!(bili_pick_cid(&data, Some("晴天")), Some(22));
-        assert_eq!(bili_pick_cid(&data, Some("不存在的歌")), Some(11));
-        assert_eq!(bili_pick_cid(&data, None), Some(11));
+        assert_eq!(bili_pick_cid(&data, Some("晴天"), None), Some(22));
+        assert_eq!(bili_pick_cid(&data, Some("不存在的歌"), None), Some(11));
+        assert_eq!(bili_pick_cid(&data, None, None), Some(11));
+    }
+
+    #[test]
+    fn bili_pick_cid_falls_back_to_closest_duration() {
+        // 标题都对不上时，按时长选分 P，避免落到花絮或别的曲目
+        let data = json!([
+            { "cid": 11, "part": "花絮", "duration": 45 },
+            { "cid": 22, "part": "P2", "duration": 269 },
+            { "cid": 33, "part": "P3", "duration": 380 }
+        ]);
+        assert_eq!(bili_pick_cid(&data, Some("无匹配"), Some(270)), Some(22));
+        assert_eq!(bili_pick_cid(&data, Some("无匹配"), Some(360)), Some(33));
+        // 没有期望时长时退回第一段
+        assert_eq!(bili_pick_cid(&data, Some("无匹配"), None), Some(11));
     }
 }

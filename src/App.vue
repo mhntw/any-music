@@ -77,17 +77,25 @@ const {
   sourceUpdates,
   updatingSourceId,
   checkingSourceUpdates,
+  checkingSourceId,
   activeId,
   onlineUrl,
   importingOnline,
   pendingRemoveId,
+  editingId,
+  editingUrl,
+  savingSourceUrl,
   sourceStatusLabel,
   refreshSourceError,
   loadSources,
   toggleApi,
   importOnline,
+  startEditSource,
+  setEditingUrl,
+  cancelEditSource,
+  saveSourceUrl,
   checkSourceUpdates,
-  checkSourceUpdatesManually,
+  checkSourceUpdateOne,
   applySourceUpdate,
   requestRemoveApi,
 } = useSource({
@@ -109,10 +117,14 @@ const sourceView = reactive({
   list: apiList,
   activeId,
   pendingRemoveId,
+  editingId,
+  editingUrl,
+  savingUrl: savingSourceUrl,
   statusLabel: sourceStatusLabel,
   updates: sourceUpdates,
   updatingId: updatingSourceId,
   checkingUpdates: checkingSourceUpdates,
+  checkingId: checkingSourceId,
   onlineUrl,
   importing: importingOnline,
   result: sourceResult,
@@ -122,7 +134,13 @@ const sourceActions = {
   remove: requestRemoveApi,
   importSource: importOnline,
   applyUpdate: applySourceUpdate,
-  check: checkSourceUpdatesManually,
+  checkOne: checkSourceUpdateOne,
+  startEdit: startEditSource,
+  cancelEdit: cancelEditSource,
+  saveSourceUrl,
+  setEditingUrl: value => {
+    setEditingUrl(value)
+  },
   setOnlineUrl: value => {
     onlineUrl.value = value
   },
@@ -1353,11 +1371,6 @@ onMounted(async () => {
     <!-- 侧栏 / 播放条图标 sprite；音量、播放模式、队列取自 Lucide（ISC 许可，lucide.dev） -->
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
       <defs>
-        <g id="icon-note" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 16V3a1 1 0 0 0-1.28-.96l-10 2.917a1 1 0 0 0-.72.96V19" />
-          <circle cx="18" cy="16" r="3" />
-          <circle cx="6" cy="19" r="3" />
-        </g>
         <g id="icon-home" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
           <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />

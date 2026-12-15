@@ -200,8 +200,14 @@ export function normalizeMusicUrl(value) {
 }
 
 // 把网络/接口的原始英文错误归类成简短中文，完整信息仍由调用方决定是否写日志
+// 命令错误可能是 { code, message } 结构（Rust 侧 AppError），先取出可读文本
+export function errorMessage(value) {
+  if (value && typeof value === 'object') return String(value.message || value.code || '')
+  return String(value ?? '')
+}
+
 export function friendlyError(value, fallback = '操作失败') {
-  let text = String(value ?? '').trim().replace(/^error:\s*/i, '')
+  let text = errorMessage(value).trim().replace(/^error:\s*/i, '')
   if (!text) return fallback
   if (/enotfound|nodename nor servname|name or service not known|temporary failure in name resolution|failed to lookup|dns/i.test(text)) {
     return '网络连接失败，请检查网络或域名'

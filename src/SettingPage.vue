@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { friendlyError } from './utils'
 import SourceSettings from './SourceSettings.vue'
 
 defineProps({
@@ -51,7 +52,8 @@ async function checkAppUpdate() {
       updateStatus.value = '暂无发布版本'
     }
   } catch (err) {
-    updateStatus.value = String(err)
+    // 原始报错常是英文的 reqwest 文本，转成可读说明
+    updateStatus.value = friendlyError(err, '检查更新失败')
   } finally {
     checkingUpdate.value = false
   }
@@ -133,7 +135,7 @@ function openUpdatePage() {
         <div class="setting-row"><span class="setting-label">源码</span><a class="setting-value repo-link" href="https://github.com/mhntw/any-music" @click.prevent="openSourceRepo">github.com/mhntw/any-music</a></div>
         <div class="about-legal">
           <h3>免责声明</h3>
-          <p>本软件仅为工具软件，提供音乐搜索、播放与下载等功能，不运营内容服务；除用户主动下载到本地的文件外，不存储、不传播音频内容。音乐内容均来自第三方平台、用户自行导入的音源脚本或用户本地文件，著作权归原作者及相关权利人所有。本软件与相关平台无关联、合作或授权关系，不对第三方内容的合法性、完整性、准确性或可用性作出保证，亦不承担相关责任。第三方音源脚本可能访问网络或执行代码，请仅使用可信来源，并自行承担相关风险。用户下载的内容请勿传播或用于商业用途。因使用本软件引起的任何著作权争议、纠纷或损失，由用户自行承担。请在遵守您所在国家或地区法律法规的前提下使用本软件，并支持正版音乐。</p>
+          <p>本软件是本地音乐播放工具，不运营任何内容服务，不存储、不分发音频文件；用户下载的内容仅保存在其本机。搜索功能与歌曲信息（歌名、歌手、专辑、封面、歌词）来自第三方平台的公开接口。播放地址由用户自行导入并启用的第三方音源脚本解析；未启用脚本时，程序会访问其他公开可用的第三方接口获取音频流，访问方式与在浏览器中打开对应网页等价。所有音乐作品的著作权归原作者及权利人所有，本软件与上述平台无关联、合作或授权关系，不对第三方内容的合法性、准确性或可用性作出保证。第三方音源脚本可执行代码并访问网络，请仅使用可信来源。请在遵守所在地法律法规的前提下使用本软件，支持正版；下载的内容请勿传播或用于商业用途，使用风险由使用者自行承担。</p>
         </div>
       </dd>
     </dl>

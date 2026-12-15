@@ -2,7 +2,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 use crate::{
-    decode_name, ensure_main, format_interval, http_client, url_encode, MusicInfo, MusicQuality,
+    decode_name, ensure_main, error::AppError, error::AppResult, format_interval, http_client,
+    url_encode, MusicInfo, MusicQuality,
 };
 
 fn parse_qualities(text: &str) -> Vec<MusicQuality> {
@@ -133,7 +134,7 @@ pub async fn search_music(
 }
 
 #[tauri::command]
-pub async fn resolve_music_url(window: tauri::Window, songmid: String) -> Result<String, String> {
+pub async fn resolve_music_url(window: tauri::Window, songmid: String) -> AppResult<String> {
     ensure_main(&window)?;
     let url = format!(
         "https://antiserver.kuwo.cn/anti.s?type=convert_url&rid=MUSIC_{songmid}&format=mp3&response=url"
@@ -150,10 +151,13 @@ pub async fn resolve_music_url(window: tauri::Window, songmid: String) -> Result
         .map_err(|err| format!("读取取流结果失败：{err}"))?;
     let resolved = text.trim().to_string();
     if !resolved.starts_with("http") {
-        return Err(format!("取流失败：{resolved}"));
+        return Err(AppError::new("kw_no_url", format!("取流失败：{resolved}")));
     }
     if is_placeholder_audio(&resolved).await {
-        return Err("酷我未提供可播放地址（可能无版权或需要会员）".to_string());
+        return Err(AppError::new(
+            "kw_placeholder",
+            "酷我未提供可播放地址（可能无版权或需要会员）",
+        ));
     }
     Ok(resolved)
 }
@@ -203,10 +207,10 @@ pub async fn probe_audio_url(window: tauri::Window, url: String) -> Result<bool,
 /// 解析音频地址的最终落点：音源常 302 到 HTTP CDN，WebView 会按混合内容拦截；
 /// 这里跟随跳转并把最终地址升级为 HTTPS，失败则返回错误交给上层换源。
 #[tauri::command]
-pub async fn resolve_audio_url(window: tauri::Window, url: String) -> Result<String, String> {
+pub async fn resolve_audio_url(window: tauri::Window, url: String) -> AppResult<String> {
     ensure_main(&window)?;
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("无效的音频地址".to_string());
+        return Err(AppError::new("audio_invalid", "无效的音频地址"));
     }
     let client = http_client(6)?;
     let response = client
@@ -220,7 +224,10 @@ pub async fn resolve_audio_url(window: tauri::Window, url: String) -> Result<Str
         .await
         .map_err(|err| format!("音频地址解析失败：{err}"))?;
     if !(response.status().is_success() || response.status().as_u16() == 206) {
-        return Err(format!("音频地址不可用：{}", response.status()));
+        return Err(AppError::new(
+            "audio_unreachable",
+            format!("音频地址不可用：{}", response.status()),
+        ));
     }
     let kind = response
         .headers()
@@ -229,7 +236,10 @@ pub async fn resolve_audio_url(window: tauri::Window, url: String) -> Result<Str
         .unwrap_or("")
         .to_lowercase();
     if !audio_content_type_ok(&kind) {
-        return Err("音频地址返回的不是音频内容".to_string());
+        return Err(AppError::new(
+            "audio_not_audio",
+            "音频地址返回的不是音频内容",
+        ));
     }
     let final_url = response.url().to_string();
     let Some(secure) = https_variant(&final_url) else {
@@ -246,7 +256,10 @@ pub async fn resolve_audio_url(window: tauri::Window, url: String) -> Result<Str
     if usable {
         Ok(secure)
     } else {
-        Err("音频地址只支持 HTTP，播放器会拦截".to_string())
+        Err(AppError::new(
+            "audio_http_only",
+            "音频地址只支持 HTTP，播放器会拦截",
+        ))
     }
 }
 

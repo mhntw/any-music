@@ -91,10 +91,96 @@ test('scoreBiliCandidate 优先精确匹配与歌手命中', () => {
   assert.ok(weak.score < 80)
 })
 
+test('normalizeMatchText 统一繁简写法', () => {
+  assert.equal(normalizeMatchText('周杰倫'), normalizeMatchText('周杰伦'))
+  assert.equal(normalizeMatchText('後來'), normalizeMatchText('后来'))
+  assert.equal(normalizeMatchText('陳奕迅'), normalizeMatchText('陈奕迅'))
+})
+
+test('scoreBiliCandidate 识别繁体写法的歌手', () => {
+  // B 站标题常用港台写法，繁体歌手名也要能作为“歌手命中”的证据
+  const track = { name: '晴天', singer: '周杰伦', interval: '4:29' }
+  const hit = scoreBiliCandidate(track, {
+    name: '周杰倫 晴天',
+    singer: '周杰倫',
+    interval: '4:30',
+    playCount: 100_000,
+  })
+  assert.ok(hit)
+  assert.equal(hit.score, 104)
+})
+
+test('scoreBiliCandidate 无歌手证据时时长窗口收紧到 10 秒', () => {
+  // 用三字以上的歌名，避开「短歌名必须有歌手证据」那条更严的规则
+  const track = { name: '最长的电影', singer: '周杰伦', interval: '4:29' }
+  // 歌名一致、时长差 3 秒：仍然接受
+  assert.ok(scoreBiliCandidate(track, { name: '最长的电影', singer: '', interval: '4:26' }))
+  // 歌名一致、时长差 20 秒：同名不同歌的可能性高，直接拒绝
+  assert.equal(
+    scoreBiliCandidate(track, {
+      name: '最长的电影',
+      singer: '',
+      interval: '4:09',
+      playCount: 1_000_000,
+    }),
+    null,
+  )
+})
+
+test('scoreBiliCandidate 合唱曲目按单个歌手识别', () => {
+  // 曲目歌手是「周杰伦/杨瑞代」，B 站标题通常只写主唱
+  const track = { name: '烟花易冷', singer: '周杰伦/杨瑞代', interval: '4:30' }
+  const hit = scoreBiliCandidate(track, { name: '周杰伦 烟花易冷', interval: '4:30' })
+  assert.ok(hit)
+  // 歌名 50 + 歌手 24 + 时长 20，说明歌手证据被识别到
+  assert.equal(hit.score, 94)
+})
+
+test('scoreBiliCandidate 过短的英文歌手片段不作为证据', () => {
+  // AC/DC 拆成 AC、DC 后太短，容易误命中任何含这两个字母的标题
+  const track = { name: 'Back In Black', singer: 'AC/DC', interval: '4:15' }
+  const hit = scoreBiliCandidate(track, { name: 'Back In Black AC DC', interval: '4:15' })
+  assert.ok(hit)
+  // 只有歌名 50 + 时长 20，没有歌手分
+  assert.equal(hit.score, 70)
+})
+
+test('isBadBiliTitle 曲目本身是现场版时放行现场标记', () => {
+  assert.equal(isBadBiliTitle('七里香 现场版'), true)
+  // 曲目自己就是 Live 版，对应的现场候选才可用
+  assert.equal(isBadBiliTitle('七里香 现场版', '七里香 (Live)'), false)
+  assert.equal(isBadBiliTitle('七里香 伴奏'), true)
+  assert.equal(isBadBiliTitle('七里香 伴奏', '七里香 伴奏'), false)
+})
+
+test('scoreBiliCandidate 两字歌名在时长几乎一致时仍可匹配', () => {
+  const item = {
+    name: '在百万豪装录音棚大声听陈奕迅《十年》【Hi-res】',
+    interval: '3:24',
+    playCount: 900_000,
+  }
+  // 歌名只有两个字，歌手对不上，但时长差 1 秒：仍然采信
+  assert.ok(
+    scoreBiliCandidate({ name: '十年（live版）', singer: 'Neo妮妮', interval: '3:23' }, item),
+  )
+  // 时长差 26 秒时，短歌名没有歌手证据一律拒绝
+  assert.equal(
+    scoreBiliCandidate({ name: '十年（live版）', singer: 'Neo妮妮', interval: '3:50' }, item),
+    null,
+  )
+})
+
+test('primarySongName 剥离频道与节目后缀', () => {
+  assert.equal(primarySongName('起风了 -CCTV-15音乐频道精彩音乐汇现场'), '起风了')
+  // 纯数字歌名不能被误伤
+  assert.equal(primarySongName('1-800-273-8255'), '1-800-273-8255')
+})
+
 test('scoreBiliCandidate 拒绝短歌名无歌手证据与时长未知', () => {
   const track = { name: '晴天', singer: '周杰伦', interval: '4:29' }
+  // 两字歌名 + 时长差 41 秒：没有歌手证据不能采信
   assert.equal(
-    scoreBiliCandidate(track, { name: '晴天', singer: '', interval: '4:30' }),
+    scoreBiliCandidate(track, { name: '晴天', singer: '', interval: '5:10' }),
     null,
   )
   assert.equal(

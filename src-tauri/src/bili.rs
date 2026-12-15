@@ -4,7 +4,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::source::trace_lx;
-use crate::{decode_name, ensure_main, url_encode, MusicInfo, MusicQuality};
+use crate::{
+    decode_name, ensure_main, error::AppError, error::AppResult, url_encode, MusicInfo,
+    MusicQuality,
+};
 
 // ── B 站内置平台 ──────────────────────────────────────────
 // 搜索与取流都走 B 站官方接口（wbi 签名），音频流由本地代理转发以携带 Referer
@@ -56,10 +59,15 @@ pub(crate) fn bili_noise_title(title: &str) -> bool {
 }
 
 // 分 P 视频优先选与歌曲名匹配的一集，找不到匹配就用第一 P
-pub(crate) fn bili_pick_cid(data: &Value, name: Option<&str>) -> Option<u64> {
+pub(crate) fn bili_pick_cid(
+    data: &Value,
+    name: Option<&str>,
+    expected_secs: Option<u32>,
+) -> Option<u64> {
     let pages = data.as_array()?;
     let target = name.map(bili_norm).unwrap_or_default();
     let mut first = None;
+    let mut closest: Option<(u64, u32)> = None;
     for page in pages {
         let Some(cid) = page.get("cid").and_then(Value::as_u64) else {
             continue;
@@ -67,18 +75,35 @@ pub(crate) fn bili_pick_cid(data: &Value, name: Option<&str>) -> Option<u64> {
         if first.is_none() {
             first = Some(cid);
         }
-        if target.is_empty() {
-            break;
+        if !target.is_empty() {
+            let part = bili_norm(page.get("part").and_then(Value::as_str).unwrap_or(""));
+            if !part.is_empty() && (part.contains(&target) || target.contains(&part)) {
+                return Some(cid);
+            }
         }
-        let part = bili_norm(page.get("part").and_then(Value::as_str).unwrap_or(""));
-        if part.is_empty() {
-            continue;
-        }
-        if part.contains(&target) || target.contains(&part) {
-            return Some(cid);
+        // 标题都对不上时选时长最接近的分 P：直接取第一段容易落到花絮或别的曲目
+        if let (Some(expected), Some(secs)) =
+            (expected_secs, page.get("duration").and_then(Value::as_u64))
+        {
+            let diff = (secs as i64 - expected as i64).unsigned_abs() as u32;
+            if closest.map(|(_, best)| diff < best).unwrap_or(true) {
+                closest = Some((cid, diff));
+            }
         }
     }
-    first
+    closest.map(|(cid, _)| cid).or(first)
+}
+
+// 「4:29」或纯秒数转成秒，用于选择分 P
+fn parse_interval(text: Option<&str>) -> Option<u32> {
+    let text = text?.trim();
+    let secs = match text.split_once(':') {
+        Some((minute, second)) => {
+            minute.trim().parse::<u32>().ok()? * 60 + second.parse::<u32>().ok()?
+        }
+        None => text.parse::<u32>().ok()?,
+    };
+    (secs > 0).then_some(secs)
 }
 
 // 统一大小写并去掉标点、空格，用于分 P 标题比较
@@ -700,14 +725,15 @@ pub async fn resolve_bili_url(
     window: tauri::Window,
     bvid: String,
     name: Option<String>,
-) -> Result<String, String> {
+    interval: Option<String>,
+) -> AppResult<String> {
     ensure_main(&window)?;
     if !bvid.starts_with("BV") || bvid.len() != 12 {
-        return Err("无效的 B 站视频 ID".to_string());
+        return Err(AppError::new("bili_bad_id", "无效的 B 站视频 ID"));
     }
     let port = bili_proxy_port();
     if port == 0 {
-        return Err("本地音频代理启动失败".to_string());
+        return Err(AppError::new("bili_proxy", "本地音频代理启动失败"));
     }
     let (client, _) = bili_session().await?;
     let response = client
@@ -720,14 +746,21 @@ pub async fn resolve_bili_url(
         .map_err(|err| format!("B站视频信息请求失败：{err}"))?;
     if response.status().as_u16() == 412 {
         bili_clear_session().await;
-        return Err("B站接口被风控（412），请稍后重试".to_string());
+        return Err(AppError::new(
+            "bili_risk",
+            "B站接口被风控（412），请稍后重试",
+        ));
     }
     let info: Value = response
         .json()
         .await
         .map_err(|err| format!("B站视频信息解析失败：{err}"))?;
-    let cid = bili_pick_cid(info.get("data").unwrap_or(&Value::Null), name.as_deref())
-        .ok_or_else(|| "B站未返回视频分 P 信息".to_string())?;
+    let cid = bili_pick_cid(
+        info.get("data").unwrap_or(&Value::Null),
+        name.as_deref(),
+        parse_interval(interval.as_deref()),
+    )
+    .ok_or_else(|| AppError::new("bili_no_cid", "B站未返回视频分 P 信息"))?;
     let response = client
         .get(format!(
             "https://api.bilibili.com/x/player/playurl?bvid={bvid}&cid={cid}&fnval=16&fourk=1"
@@ -738,7 +771,10 @@ pub async fn resolve_bili_url(
         .map_err(|err| format!("B站取流请求失败：{err}"))?;
     if response.status().as_u16() == 412 {
         bili_clear_session().await;
-        return Err("B站接口被风控（412），请稍后重试".to_string());
+        return Err(AppError::new(
+            "bili_risk",
+            "B站接口被风控（412），请稍后重试",
+        ));
     }
     let play: Value = response
         .json()
@@ -757,7 +793,10 @@ pub async fn resolve_bili_url(
             .map_err(|err| format!("B站取流请求失败：{err}"))?;
         if response.status().as_u16() == 412 {
             bili_clear_session().await;
-            return Err("B站接口被风控（412），请稍后重试".to_string());
+            return Err(AppError::new(
+                "bili_risk",
+                "B站接口被风控（412），请稍后重试",
+            ));
         }
         let fallback: Value = response
             .json()
@@ -766,7 +805,10 @@ pub async fn resolve_bili_url(
         candidates = collect_durl_audio(&fallback);
     }
     if candidates.is_empty() {
-        return Err("B站未返回可用音频流（该视频可能无音频）".to_string());
+        return Err(AppError::new(
+            "bili_no_stream",
+            "B站未返回可用音频流（该视频可能无音频）",
+        ));
     }
     for (_, url) in &candidates {
         let usable = match client
@@ -789,5 +831,8 @@ pub async fn resolve_bili_url(
             bili_sign_url(url)
         ));
     }
-    Err("B站音频流全部不可用，请稍后重试".to_string())
+    Err(AppError::new(
+        "bili_stream_down",
+        "B站音频流全部不可用，请稍后重试",
+    ))
 }

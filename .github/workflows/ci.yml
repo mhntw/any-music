@@ -43,7 +43,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # 新版 runner 镜像已移除旧的 "tools" 包，setup-android 默认会去装它导致失败；
+      # 这里只装 platform-tools，NDK 由下一步自己用 sdkmanager 安装
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android

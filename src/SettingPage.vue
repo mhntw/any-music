@@ -31,7 +31,7 @@ function openSourceRepo() {
   void invoke('open_external_url', { url: 'https://github.com/mhntw/any-music' }).catch(() => {})
 }
 
-// 检查更新：只查 GitHub 最新发布版本，有新版时给出下载页，不在应用内静默下载安装
+// 检查更新：查 GitHub 最新发布版本，有新版时给出与本机平台匹配的安装包直链，不在应用内静默下载安装
 const checkingUpdate = ref(false)
 const updateStatus = ref('')
 const updateUrl = ref('')
@@ -127,7 +127,7 @@ function openUpdatePage() {
             {{ appVersion }}
             <button class="lx-text-btn version-check" type="button" :disabled="checkingUpdate" @click="checkAppUpdate">{{ checkingUpdate ? '检查中…' : '检查更新' }}</button>
             <span v-if="updateStatus" class="version-status">{{ updateStatus }}</span>
-            <a v-if="updateUrl" class="repo-link version-link" href="#" @click.prevent="openUpdatePage">前往下载</a>
+            <a v-if="updateUrl" class="repo-link version-link" href="#" @click.prevent="openUpdatePage">下载安装包</a>
           </span>
         </div>
         <div class="setting-row"><span class="setting-label">说明</span><span class="setting-value">简洁稳定的音乐播放器，兼容洛雪音乐（LX Music）自定义源脚本格式</span></div>

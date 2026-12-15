@@ -140,7 +140,47 @@ fn version_gt(a: &str, b: &str) -> bool {
     false
 }
 
-/// 检查更新：只查 GitHub 最新发布版本并给出下载页，不在应用内静默下载安装
+/// 从 release 资产里挑一个和当前系统、架构匹配的安装包。
+/// 名称由 tauri-action 生成，形如 `Any.Music_0.1.48_darwin_aarch64.dmg`，
+/// 因此按「扩展名 + 架构标记」匹配；匹配不到时返回 None，调用方回退到发布页
+fn pick_release_asset(assets: &[Value], os: &str, arch: &str) -> Option<String> {
+    let items: Vec<(String, String)> = assets
+        .iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_lowercase();
+            let url = item.get("browser_download_url")?.as_str()?.to_string();
+            Some((name, url))
+        })
+        .collect();
+    let extensions: &[&str] = match os {
+        "macos" => &[".dmg"],
+        "windows" => &[".msi", ".exe"],
+        "linux" => &[".appimage", ".deb", ".rpm"],
+        // Android 等平台没有发布产物，交给发布页
+        _ => return None,
+    };
+    let arch_tokens: &[&str] = match (os, arch) {
+        (_, "aarch64") | (_, "arm64") => &["aarch64", "arm64"],
+        ("linux", _) => &["amd64", "x86_64", "x64"],
+        _ => &["x64", "x86_64"],
+    };
+    // 先找架构一致的包；再退一步只按扩展名取，避免命名差异导致完全无法直链
+    for ext in extensions {
+        if let Some((_, url)) = items.iter().find(|(name, _)| {
+            name.ends_with(ext) && arch_tokens.iter().any(|token| name.contains(token))
+        }) {
+            return Some(url.clone());
+        }
+    }
+    for ext in extensions {
+        if let Some((_, url)) = items.iter().find(|(name, _)| name.ends_with(ext)) {
+            return Some(url.clone());
+        }
+    }
+    None
+}
+
+/// 检查更新：查 GitHub 最新发布版本，并优先给出与当前平台匹配的安装包直链
 #[tauri::command]
 async fn check_app_update(app: tauri::AppHandle) -> Result<AppUpdate, String> {
     let current = app.package_info().version.to_string();
@@ -177,11 +217,17 @@ async fn check_app_update(app: tauri::AppHandle) -> Result<AppUpdate, String> {
         .unwrap_or("")
         .trim_start_matches(['v', 'V'])
         .to_string();
-    let url = data
+    let html_url = data
         .get("html_url")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    // 优先直链到本机对应的安装包，省去用户在发布页里自己挑
+    let url = data
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|assets| pick_release_asset(assets, std::env::consts::OS, std::env::consts::ARCH))
+        .unwrap_or(html_url);
     let has_update = !latest.is_empty() && version_gt(&latest, &current);
     Ok(AppUpdate {
         current,
@@ -508,6 +554,38 @@ mod tests {
     use crate::lyric::parse_kw_lrc;
     use crate::source::validate_source_result;
     use serde_json::json;
+
+    #[test]
+    fn pick_release_asset_matches_platform_and_arch() {
+        let assets = vec![
+            json!({ "name": "Any.Music_0.1.48_darwin_x64.dmg", "browser_download_url": "https://x/darwin_x64.dmg" }),
+            json!({ "name": "Any.Music_0.1.48_darwin_aarch64.dmg", "browser_download_url": "https://x/darwin_aarch64.dmg" }),
+            json!({ "name": "Any.Music_0.1.48_darwin_aarch64.app.tar.gz", "browser_download_url": "https://x/darwin_aarch64.tar.gz" }),
+            json!({ "name": "Any.Music_0.1.48_windows_x64.exe", "browser_download_url": "https://x/windows_x64.exe" }),
+            json!({ "name": "Any.Music_0.1.48_windows_x64.msi", "browser_download_url": "https://x/windows_x64.msi" }),
+            json!({ "name": "Any.Music_0.1.48_linux_amd64.AppImage", "browser_download_url": "https://x/linux_amd64.AppImage" }),
+        ];
+        assert_eq!(
+            pick_release_asset(&assets, "macos", "aarch64").as_deref(),
+            Some("https://x/darwin_aarch64.dmg")
+        );
+        assert_eq!(
+            pick_release_asset(&assets, "macos", "x86_64").as_deref(),
+            Some("https://x/darwin_x64.dmg")
+        );
+        // Windows 优先 msi
+        assert_eq!(
+            pick_release_asset(&assets, "windows", "x86_64").as_deref(),
+            Some("https://x/windows_x64.msi")
+        );
+        assert_eq!(
+            pick_release_asset(&assets, "linux", "x86_64").as_deref(),
+            Some("https://x/linux_amd64.AppImage")
+        );
+        // 没有发布产物或没有资产时回退到发布页
+        assert!(pick_release_asset(&assets, "android", "aarch64").is_none());
+        assert!(pick_release_asset(&[], "macos", "aarch64").is_none());
+    }
 
     #[test]
     fn cover_color_picks_dark_tint() {

@@ -7,6 +7,8 @@ import {
   guessTrackKey,
   sourceLabelOf,
   shuffleList,
+  shuffleBySeed,
+  daySeed,
   pickExt,
   downloadFileName,
   pickQuality,
@@ -79,6 +81,21 @@ test('shuffleList 返回打乱后的新数组且不修改原数组', () => {
   assert.notEqual(result, source)
   assert.deepEqual(source, [1, 2, 3, 4, 5])
   assert.deepEqual(result.slice().sort(), [1, 2, 3, 4, 5])
+})
+
+test('shuffleBySeed 同种子结果稳定且不打乱原数组', () => {
+  const source = [1, 2, 3, 4, 5, 6, 7, 8]
+  const first = shuffleBySeed(source, 20261216)
+  assert.deepEqual(shuffleBySeed(source, 20261216), first)
+  assert.deepEqual(source, [1, 2, 3, 4, 5, 6, 7, 8])
+  assert.deepEqual(first.slice().sort((a, b) => a - b), source)
+  // 换一天通常会得到不同顺序
+  assert.notDeepEqual(shuffleBySeed(source, 20261217), first)
+})
+
+test('daySeed 按本地年月日生成整数', () => {
+  assert.equal(daySeed(new Date(2026, 11, 16)), 20261216)
+  assert.equal(daySeed(new Date(2027, 0, 1)), 20270101)
 })
 
 test('pickExt 按来源和链接推断扩展名', () => {

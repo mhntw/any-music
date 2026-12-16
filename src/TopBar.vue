@@ -8,9 +8,11 @@ const props = defineProps({
   state: { type: Object, required: true },
   loading: { type: Boolean, default: false },
   android: { type: Boolean, default: false },
+  // 设置页打开时齿轮变成返回箭头，入口即出口，不用再额外放一个控件
+  settingsOpen: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['search', 'focus', 'toggle-nav', 'home', 'open-settings'])
+const emit = defineEmits(['search', 'focus', 'toggle-nav', 'home', 'open-settings', 'close-settings'])
 
 const keyword = computed({
   get: () => props.state.keyword.value,
@@ -62,13 +64,14 @@ defineExpose({ focus })
       />
       <button type="submit" :disabled="loading || !keyword.trim()">{{ loading ? '搜索中…' : '搜索' }}</button>
     </form>
+    <!-- 设置页里由返回箭头占用齿轮位置：箭头表示"回到上一页"，不用 X 以免被当成关闭程序 -->
     <button
       type="button"
       class="toolbar-icon"
-      aria-label="设置"
-      @click="emit('open-settings')"
+      :aria-label="settingsOpen ? '关闭设置' : '设置'"
+      @click="settingsOpen ? emit('close-settings') : emit('open-settings')"
     >
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-setting" /></svg>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="settingsOpen ? '#icon-arrow-left' : '#icon-setting'" /></svg>
     </button>
   </header>
 </template>

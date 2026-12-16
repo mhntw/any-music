@@ -126,6 +126,24 @@ export function shuffleList(list) {
   return copy
 }
 
+// 按数字种子洗牌：同一种子结果固定，用于「每天换一批、当天内不变」的场景
+export function shuffleBySeed(list, seed) {
+  const copy = list.slice()
+  let state = (Number(seed) || 1) >>> 0
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    // 线性同余生成器，足够分散且不必引入随机数库
+    state = (state * 1664525 + 1013904223) >>> 0
+    const j = state % (i + 1)
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+  }
+  return copy
+}
+
+// 本地日期转成 20261216 这样的整数，作为当天固定的洗牌种子
+export function daySeed(date = new Date()) {
+  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate()
+}
+
 // 按链接推断保存的扩展名
 export function pickExt(track, url) {
   if (track?.source === 'bili' || String(url || '').includes('/stream?')) return '.m4a'

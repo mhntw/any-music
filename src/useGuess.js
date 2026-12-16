@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizeMatchText } from './match'
-import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl } from './utils'
+import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl, shuffleBySeed, daySeed } from './utils'
 import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
 import guessCover3 from './assets/guess-cover-jay.jpg'
@@ -287,11 +287,13 @@ export function useGuess(options = {}) {
     return url
   }
 
+  // 取样池 = 最近播放 + 收藏（与猜你喜欢队列的数据来源一致）；
+  // 用当天日期做洗牌种子：同一天内容没变就不跳动，跨天自动换一批
   async function loadGuessCovers() {
     if (guessCoversLoading) return
     const picks = []
     const seen = new Set()
-    for (const track of [...tempList.value, ...favorites.value]) {
+    for (const track of shuffleBySeed([...tempList.value, ...favorites.value], daySeed())) {
       if (!track?.id) continue
       const key = guessTrackKey(track)
       if (seen.has(key)) continue
@@ -307,9 +309,10 @@ export function useGuess(options = {}) {
     guessCoversLoading = true
     try {
       const urls = await Promise.all(picks.map(resolveGuessCover))
-      // 同一专辑会返回相同封面，去重后有几张显示几张（1~4 张自适应）
+      // 同一专辑会返回相同封面，去重后最多取 4 张；
+      // 不足 4 张时剩余格子继续显示内置封面，卡片始终是 4 格，不会抖动
       const covers = [...new Set(urls.filter(Boolean))].slice(0, 4)
-      // 全部取图失败时保留已有封面，不覆盖缓存
+      // 全部取图失败时保留已有封面，不覆盖缓存，方便下次再试
       if (covers.length) {
         guessCovers.value = covers
         saveGuessCoversCache(covers)

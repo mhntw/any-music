@@ -297,6 +297,16 @@ function goHome() {
   resetToHome()
 }
 
+// 设置页没有对应的侧栏入口，进入时记住来源页，返回时回到原处
+let settingsBack = 'search'
+function openSettings() {
+  if (activeNav.value !== 'setting') settingsBack = activeNav.value
+  activeNav.value = 'setting'
+}
+function closeSettings() {
+  activeNav.value = settingsBack || 'search'
+}
+
 // 侧栏的四个列表入口：统一切到“我的列表”页并选中对应 tab
 function openList(tab) {
   listTab.value = tab
@@ -584,6 +594,13 @@ function onLyricEscape(event) {
   // 评论抽屉在最上层，优先关它；再按一次才收起全屏歌词
   if (commentOpen.value) {
     closeComments()
+    return
+  }
+  // 设置页按 Esc 退回上一页；正在输入（如修改音源地址）时交给输入框自己处理
+  if (activeNav.value === 'setting') {
+    const target = event.target
+    const editing = target instanceof Element && target.closest('input, textarea, [contenteditable="true"]')
+    if (!editing) closeSettings()
     return
   }
   if (lyricFull.value) lyricFull.value = false
@@ -1375,6 +1392,10 @@ onMounted(async () => {
           <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
           <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
         </g>
+        <g id="icon-arrow-left" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m12 19-7-7 7-7" />
+          <path d="M19 12H5" />
+        </g>
         <g id="icon-compass" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="10" />
           <path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z" />
@@ -1489,11 +1510,13 @@ onMounted(async () => {
         :state="searchState"
         :loading="loading"
         :android="IS_ANDROID"
+        :settings-open="activeNav === 'setting'"
         @search="search"
         @focus="onSearchFocus"
         @toggle-nav="navOpen = !navOpen"
         @home="goHome"
-        @open-settings="activeNav = 'setting'"
+        @open-settings="openSettings"
+        @close-settings="closeSettings"
       />
 
       <main class="content" :class="{ 'content-fixed': activeNav === 'favorite' || (activeNav === 'search' && !searched) }">

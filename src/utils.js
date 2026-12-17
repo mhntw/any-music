@@ -1,5 +1,7 @@
 // 与界面状态无关的纯工具函数，独立于 App.vue，便于单独测试
 
+import { normalizeMatchText } from './match.js'
+
 // 单个键最多 4MB，接近 localStorage 上限时提前拦截，避免写入失败后静默丢数据
 const MAX_STORAGE_BYTES = 4 * 1024 * 1024
 
@@ -424,4 +426,68 @@ export function parseStoredQueue(value, limit = QUEUE_LIMIT) {
     currentIndex: windowed.currentIndex < 0 ? 0 : windowed.currentIndex,
     currentTime: Number.isFinite(time) && time > 0 ? time : 0,
   }
+}
+
+// 歌手名拆成规范化单项：合唱歌曲按分隔符拆开，各自参与统计与计数
+export function artistKeysOf(track) {
+  return String(track?.singer || '')
+    .split(/[/、,&，;；]/)
+    .map(part => normalizeMatchText(part.trim()))
+    .filter(Boolean)
+}
+
+// 候选按配额混排：每组有数量上限，同一歌手最多 cap 首、相邻两首不同歌手、同专辑最多 1 首。
+// 不满足约束的候选直接丢弃，凑不满的部分由调用方的补歌机制接管
+export function mixQueueGroups(groups, limit, { soft, boost } = {}) {
+  const queue = []
+  const artistCount = new Map()
+  const albumUsed = new Set()
+  let lastArtists = []
+  while (queue.length < limit && groups.some(group => group.tracks.length)) {
+    for (const group of groups) {
+      if (queue.length >= limit) break
+      // 达到配额的组直接清空，避免剩下的候选把循环一直占着
+      if (group.used >= group.max) {
+        group.tracks.length = 0
+        continue
+      }
+      const track = group.tracks.shift()
+      if (!track) continue
+      const artists = artistKeysOf(track)
+      // 常听的歌手放宽到 3 首，被跳过一次的收紧到 1 首
+      let cap = 2
+      if (soft?.size && artists.some(key => soft.has(key))) cap = 1
+      else if (boost?.size && artists.some(key => boost.has(key))) cap = 3
+      if (artists.some(key => (artistCount.get(key) || 0) >= cap)) continue
+      if (artists.some(key => lastArtists.includes(key))) continue
+      const album = normalizeMatchText(track.album || '')
+      if (album && albumUsed.has(album)) continue
+      for (const key of artists) artistCount.set(key, (artistCount.get(key) || 0) + 1)
+      if (album) albumUsed.add(album)
+      lastArtists = artists
+      group.used += 1
+      queue.push(track)
+    }
+  }
+  return queue
+}
+
+// 补歌合并：新一批接到队尾，当前曲之前超过 keepBack 的已播曲目从头部移除。
+// 返回新数组和新的当前下标，调用方据此确认仍然指向同一首
+export function mergeFillQueue(list, more, currentIndex, keepBack) {
+  let merged = [...list, ...more]
+  let index = currentIndex
+  const drop = index - keepBack
+  if (drop > 0) {
+    merged = merged.slice(drop)
+    index -= drop
+  }
+  return { list: merged, index }
+}
+
+// 播放不足阈值就切走算一次跳过；拿不到播放时长时也按跳过处理（保守，不当成喜欢）
+export function shouldCountSkip(playedSeconds, threshold) {
+  const seconds = Number(playedSeconds)
+  if (!Number.isFinite(seconds)) return true
+  return seconds < threshold
 }

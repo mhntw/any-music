@@ -42,7 +42,7 @@ function onRowDblClick(track) {
     <li
       v-for="(track, index) in tracks"
       :key="`${track.source}:${track.id}`"
-      class="track song-row"
+      class="track song-row list-row"
       :class="{ active: current && current.source === track.source && current.id === track.id, missing: missing.has(track.id) }"
       :title="missing.has(track.id) ? '文件已不在原位置，可从右键菜单从列表移除' : null"
       @click="onRowClick(track)"

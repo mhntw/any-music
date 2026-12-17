@@ -1871,7 +1871,7 @@ onMounted(async () => {
         </div>
         <template v-if="inGuessQueue">
           <ul class="queue-list queue-list-fm">
-            <li v-if="current" class="queue-item active">
+            <li v-if="current" class="queue-item list-row active">
               <span class="queue-name">{{ current.name }}</span>
               <span class="queue-singer">{{ current.singer }}</span>
             </li>
@@ -1882,7 +1882,7 @@ onMounted(async () => {
           <li
             v-for="(track, index) in playingList"
             :key="`${track.source || 'kw'}:${track.id}`"
-            class="queue-item"
+            class="queue-item list-row"
             :class="{ active: index === currentIndex }"
             @dblclick="onQueueItemClick(index)"
             @contextmenu.prevent.stop="openQueueCtxMenu($event, index)"

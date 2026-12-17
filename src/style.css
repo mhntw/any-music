@@ -432,16 +432,23 @@ button, input { font: inherit; }
 .empty p { margin: 0; font-size: var(--fs-12); }
 
 .results { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-.track {
-  display: flex; align-items: center; gap: 12px;
-  padding: 8px 10px; border-radius: 4px;
-  border-left: 3px solid transparent;
+/* 歌曲行与播放队列行共用的规格：内边距、圆角、悬停与选中底色。
+   各列表只覆盖间距、列宽和特有状态，避免行高与缩进各写一套 */
+.list-row {
+  display: flex; align-items: center;
+  padding: 8px 10px 8px 13px; border-radius: 4px;
   transition: background .15s;
   /* 双击播放，避免双击选中文字 */
   user-select: none; -webkit-user-select: none;
 }
-.track:hover { background: var(--bg-hover); }
-.track.active { border-left-color: var(--primary); background: var(--primary-alpha); }
+.list-row:hover { background: var(--bg-hover); }
+.list-row.active { background: var(--primary-alpha); }
+.track {
+  gap: 12px;
+  /* 左侧 3px 留给选中条，内容起点仍是 13px */
+  padding-left: 10px; border-left: 3px solid transparent;
+}
+.track.active { border-left-color: var(--primary); }
 
 /* 歌曲列表：表头固定，只有 results 自己滚动 */
 .song-list { display: flex; flex-direction: column; min-height: 0; }
@@ -456,7 +463,6 @@ button, input { font: inherit; }
   color: var(--font-label); font-size: var(--fs-11);
 }
 .result-head .col-name { color: var(--font-label); font-size: var(--fs-11); font-weight: 400; }
-.song-row { gap: 12px; }
 .col-index {
   flex: 0 0 32px; text-align: right;
   color: var(--font-label); font-size: var(--fs-11);
@@ -848,14 +854,12 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 .queue-close:hover { background: var(--bg-hover); color: var(--font); }
 .queue-list { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0; overflow-y: auto; user-select: none; -webkit-user-select: none; }
 .queue-item {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 10px 8px 13px; border-radius: 4px;
+  gap: 8px;
   min-height: var(--queue-row-h, 0);
   color: var(--font); cursor: grab;
   -webkit-user-drag: none;
 }
-.queue-item:hover { background: var(--bg-hover); }
-.queue-item.active { color: var(--primary); background: var(--primary-alpha); }
+.queue-item.active { color: var(--primary); }
 .queue-item.queue-sort-chosen { cursor: grabbing; }
 .queue-item.queue-sort-ghost { opacity: .35; }
 /* 私人FM 队列只展示当前曲，不可拖拽，下面紧跟一句说明 */

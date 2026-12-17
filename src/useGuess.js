@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { intervalSeconds, normalizeMatchText } from './match'
-import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl, shuffleBySeed, daySeed } from './utils'
+import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl, shuffleBySeed, daySeed, artistKeysOf, mixQueueGroups, mergeFillQueue, shouldCountSkip } from './utils'
 import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
 import guessCover3 from './assets/guess-cover-jay.jpg'
@@ -104,11 +104,6 @@ export function useGuess(options = {}) {
       .split(/[/、,&，;；]/)
       .map(part => part.trim())
       .filter(Boolean)
-  }
-
-  // 歌手名规范化后作为口味键
-  function artistKeysOf(track) {
-    return singerParts(track).map(normalizeMatchText).filter(Boolean)
   }
 
   // 读取 7 天内的口味记录，返回 { 歌手键: { skip, like, at } }
@@ -361,38 +356,7 @@ export function useGuess(options = {}) {
       { tracks: pickLocalTracks(6, exclude, blocked, played), max: Infinity, used: 0 },
       { tracks: explore, max: Infinity, used: 0 },
     ]
-    const queue = []
-    const artistCount = new Map()
-    const albumUsed = new Set()
-    let lastArtists = []
-    while (queue.length < limit && groups.some(group => group.tracks.length)) {
-      for (const group of groups) {
-        if (queue.length >= limit) break
-        // 达到配额的组直接清空，避免剩下的候选把循环一直占着
-        if (group.used >= group.max) {
-          group.tracks.length = 0
-          continue
-        }
-        const track = group.tracks.shift()
-        if (!track) continue
-        // 同一歌手最多 2 首（被跳过的 1 首、常听的 3 首），合唱曲按每位歌手分别计数
-        const artists = artistKeysOf(track)
-        let cap = 2
-        if (hitsArtists(track, soft)) cap = 1
-        else if (hitsArtists(track, boost)) cap = 3
-        if (artists.some(key => (artistCount.get(key) || 0) >= cap)) continue
-        // 相邻两首不要同一位歌手，同一张专辑最多 1 首
-        if (artists.some(key => lastArtists.includes(key))) continue
-        const album = normalizeMatchText(track.album || '')
-        if (album && albumUsed.has(album)) continue
-        for (const key of artists) artistCount.set(key, (artistCount.get(key) || 0) + 1)
-        if (album) albumUsed.add(album)
-        lastArtists = artists
-        group.used += 1
-        queue.push(track)
-      }
-    }
-    return queue
+    return mixQueueGroups(groups, limit, { soft, boost })
   }
 
   // 探索位候选：从内置经典歌手池里抽，排除当前种子歌手、已跳过的歌手和已入队的歌
@@ -483,7 +447,7 @@ export function useGuess(options = {}) {
     if (!track?.id || !guessQueueRef) return
     if (!inGuessQueueNow(track)) return
     markSeen(track)
-    if (!(Number(playedSeconds) < FM_SKIP_SECONDS)) return
+    if (!shouldCountSkip(playedSeconds, FM_SKIP_SECONDS)) return
     recordTaste(artistKeysOf(track), 'skip')
   }
 
@@ -513,14 +477,8 @@ export function useGuess(options = {}) {
       const more = await buildGuessQueue({ limit: FM_FILL_BATCH, exclude })
       // 补歌期间用户可能切到别的列表，旧结果直接丢弃
       if (!guessQueueRef || playingList.value !== list || !more.length) return false
-      let merged = [...list, ...more]
-      let index = currentIndex.value
       // 已播完的更早曲目不再需要，从头部移除，控制队列长度
-      const drop = index - FM_KEEP_BACK
-      if (drop > 0) {
-        merged = merged.slice(drop)
-        index -= drop
-      }
+      const { list: merged, index } = mergeFillQueue(list, more, currentIndex.value, FM_KEEP_BACK)
       playingList.value = merged
       currentIndex.value = index
       // 用响应式数组本身续上标记，后续 play 传入的 list 与它引用一致

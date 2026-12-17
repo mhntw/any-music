@@ -30,6 +30,7 @@ fn webdav_urls(base: &str) -> Result<(String, String), String> {
     } else {
         format!("{base}/")
     };
+    // 备份文件名保留 any-music 前缀：改应用名后仍沿用，云端已有的旧备份才能继续被找到
     Ok((format!("{dir}any-music-backup.json"), dir))
 }
 

@@ -56,6 +56,9 @@ export function usePlayer(options = {}) {
     getActiveId = () => null,
     getDefaultList = () => [],
     onPlayed = () => {},
+    onSkip = () => {},
+    onComplete = () => {},
+    onQueueEnd = async () => false,
     isGuessQueue = () => false,
     clearGuessQueue = () => {},
   } = options
@@ -760,7 +763,7 @@ export function usePlayer(options = {}) {
     const keepRestore = keepRestoreFor(track)
     playingList.value = list
     currentIndex.value = index
-    // 从其他列表起播时清掉旧的猜你喜欢队列，避免卡片误判为仍在队列中
+    // 从其他列表起播时清掉旧的私人FM队列，避免卡片误判为仍在队列中
     if (!isGuessQueue(list)) clearGuessQueue()
     currentTime.value = keepRestore ? pendingRestore() : 0
     saveLastTrack(track)
@@ -896,6 +899,8 @@ export function usePlayer(options = {}) {
   async function skip(step) {
     const seq = playSeq
     const trackAtStart = current.value
+    // 往后切歌时把当前曲和已播时长交给推荐模块，由它判断是否算一次跳过
+    if (step > 0 && trackAtStart) onSkip(trackAtStart, currentTime.value)
     if (!current.value && lastTrack.value) {
       // 队列还在时（例如取消收藏了当前曲）按队列继续切歌，不要重建单曲队列
       if (playingList.value.length) {
@@ -938,6 +943,8 @@ export function usePlayer(options = {}) {
     }
     const seq = playSeq
     const trackAtStart = current.value
+    // 自然播完一整首：交给推荐模块判断是否计入私人FM 的正反馈
+    if (trackAtStart) onComplete(trackAtStart)
     // 顺序播放：放完列表最后一首就停止，途中缺失的本地文件直接跳过
     const list = playingList.value
     let next = nextSequentialIndex(currentIndex.value, list.length)
@@ -946,8 +953,17 @@ export function usePlayer(options = {}) {
     }
     if (seq !== playSeq || current.value !== trackAtStart) return
     if (next < 0) {
+      // 私人FM 没有终点：队列放完时等一轮补歌，补上就继续播，补不到才停
+      if (isGuessQueue(list) && (await onQueueEnd())) {
+        if (seq !== playSeq || current.value !== trackAtStart) return
+        if (playingList.value.length > currentIndex.value + 1) {
+          void play(currentIndex.value + 1, playingList.value)
+          return
+        }
+      }
+      if (seq !== playSeq) return
       isPlaying.value = false
-      // 队列放完后清掉猜你喜欢标记，再点卡片会重新挑选
+      // 队列放完后清掉私人FM标记，再点卡片会重新挑选
       clearGuessQueue()
       return
     }

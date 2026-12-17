@@ -1,6 +1,6 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { normalizeMatchText } from './match'
+import { intervalSeconds, normalizeMatchText } from './match'
 import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl, shuffleBySeed, daySeed } from './utils'
 import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
@@ -8,7 +8,10 @@ import guessCover3 from './assets/guess-cover-jay.jpg'
 import guessCover4 from './assets/guess-cover-4.jpg'
 import commonMusic from './assets/common-music.json'
 
-const GUESS_LIMIT = 20
+// 每批目标 14 首：候选约 18 首（同歌手 10 + 本地 6 + 探索 2），
+// 扣掉每位歌手最多 2 首、相邻不同人、同专辑 1 首的损失后约 14 首，
+// 数字略小于候选量，避免循环为了凑数反复空转；不足的部分由补歌接管
+const GUESS_LIMIT = 14
 // 冷启动固定歌手池：只从这些华语经典歌手里抽，避免随机到冷门曲目
 // 黄家驹的作品在词库里以 Beyond 名义收录，两个名字并列
 const CLASSIC_ARTISTS = new Set([
@@ -29,13 +32,47 @@ function classicArtistOf(singer) {
   return ''
 }
 
-// 猜你喜欢卡片的封面拼贴缓存键
+// 给网络任务加时间上限：超时或异常都返回兜底值，避免单次请求拖住整批生成
+function withTimeout(task, fallback, ms = FM_TIMEOUT) {
+  const guarded = Promise.resolve(task).catch(() => fallback)
+  return Promise.race([
+    guarded,
+    new Promise(resolve => setTimeout(() => resolve(fallback), ms)),
+  ])
+}
+
+// 私人FM卡片的封面拼贴缓存键
 const GUESS_COVERS_KEY = 'any-music-guess-covers'
 
-// 猜你喜欢：收藏/最近播放提取歌手做种子，用酷我搜索补充同歌手歌曲，
-// 搜索失败或没有种子时退回本地打散。播放与列表数据由 App.vue 注入。
+// 私人FM 的口味记录：按歌手累计「跳过 / 听完」，7 天后自动过期
+const FM_TASTE_KEY = 'any-music-fm-taste'
+const FM_TASTE_TTL = 7 * 24 * 60 * 60 * 1000
+const FM_TASTE_LIMIT = 300
+// 一首歌听了不到 30 秒就切走，视为一次跳过
+const FM_SKIP_SECONDS = 30
+// 队列剩余不足 3 首时在后台补歌，保证连续播放不断流
+const FM_FILL_AHEAD = 3
+const FM_FILL_BATCH = 10
+// 网络请求上限：接口偶发卡住时不能一直等，超时就放弃这一批候选
+const FM_TIMEOUT = 3000
+const FM_EXPLORE_TIMEOUT = 6000
+// 续播时保留当前曲之前 20 首，更早的已播歌曲从队列头部移除，避免队列无限增长
+const FM_KEEP_BACK = 20
+// 搜索/词库召回时排除非原版：伴奏、翻唱、现场、DJ、片段都不适合作为推荐
+const BAD_VERSION =
+  /(伴奏|纯音乐|伴唱|消音|和声|翻唱|片段|试听|铃声|串烧|现场|演唱会|音乐盒|八音盒|instrumental|karaoke|\bcover\b|\blive\b|\bdj\b|\bremix\b)/i
+// 推荐曲目的合理时长（秒）：太短是片段，太长是串烧合集
+const MIN_TRACK_SECONDS = 90
+const MAX_TRACK_SECONDS = 600
+// 私人FM 的已播记录：7 天内听过的歌不再重复推
+const FM_SEEN_KEY = 'any-music-fm-seen'
+const FM_SEEN_TTL = 7 * 24 * 60 * 60 * 1000
+const FM_SEEN_LIMIT = 500
+
+// 私人FM：收藏/最近播放加权抽歌手做种子，同歌手、本地池、词库探索位按配额混排；
+// 播放中按跳过/听完调整歌手权重，队列快播完时自动续歌。播放与列表数据由 App.vue 注入。
 export function useGuess(options = {}) {
-  const { favorites, tempList, play, current, extras, error, findKwFallback, resolveTrackUrl } = options
+  const { favorites, tempList, play, current, extras, error, findKwFallback, resolveTrackUrl, playingList, currentIndex } = options
 
   const guessing = ref(false)
   // 队列已生成、正在等待第一首解析出声：先恢复卡片，避免一直显示“正在挑选…”
@@ -61,12 +98,185 @@ export function useGuess(options = {}) {
   // 内置封面：邓丽君、罗大佑、周杰伦、崔健的经典专辑封面，无缓存时兜底展示
   const FALLBACK_COVERS = [guessCover1, guessCover2, guessCover3, guessCover4]
 
-  // 本地池抽取：收藏权重 3，最近播放按位置从 1 平滑衰减到 0.5
-  function pickLocalTracks(limit) {
+  // 歌手名拆成单项：合唱歌曲按分隔符拆开，各自参与口味统计与种子抽取
+  function singerParts(track) {
+    return String(track?.singer || '')
+      .split(/[/、,&，;；]/)
+      .map(part => part.trim())
+      .filter(Boolean)
+  }
+
+  // 歌手名规范化后作为口味键
+  function artistKeysOf(track) {
+    return singerParts(track).map(normalizeMatchText).filter(Boolean)
+  }
+
+  // 读取 7 天内的口味记录，返回 { 歌手键: { skip, like, at } }
+  function readTasteStats() {
+    let raw
+    try {
+      raw = JSON.parse(localStorage.getItem(FM_TASTE_KEY) || '{}')
+    } catch (_) {
+      return {}
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const now = Date.now()
+    const stats = {}
+    for (const [key, item] of Object.entries(raw)) {
+      const at = Number(item?.at) || 0
+      if (!key || !at || now - at > FM_TASTE_TTL) continue
+      stats[key] = {
+        skip: Math.max(0, Number(item.skip) || 0),
+        like: Math.max(0, Number(item.like) || 0),
+        at,
+      }
+    }
+    return stats
+  }
+
+  // 记录一次反馈：type 为 skip（听不下去）或 like（完整播完）
+  function recordTaste(artists, type) {
+    if (!artists.length) return
+    const stats = readTasteStats()
+    const now = Date.now()
+    for (const artist of artists) {
+      const prev = stats[artist] || { skip: 0, like: 0 }
+      stats[artist] = {
+        skip: prev.skip + (type === 'skip' ? 1 : 0),
+        like: prev.like + (type === 'like' ? 1 : 0),
+        at: now,
+      }
+    }
+    // 只保留最近的一批，避免长期累积无限增长
+    const kept = Object.entries(stats)
+      .sort((left, right) => right[1].at - left[1].at)
+      .slice(0, FM_TASTE_LIMIT)
+    saveJson(FM_TASTE_KEY, Object.fromEntries(kept))
+  }
+
+  // 净反馈分 = 听完次数 - 跳过次数：
+  // <= -2 的歌手不再出现，-1 的歌手每批最多 1 首，>= +2 的放宽到 3 首
+  function tasteRules() {
+    const blocked = new Set()
+    const soft = new Set()
+    const boost = new Set()
+    for (const [key, item] of Object.entries(readTasteStats())) {
+      const net = item.like - item.skip
+      if (net <= -2) blocked.add(key)
+      else if (net === -1) soft.add(key)
+      else if (net >= 2) boost.add(key)
+    }
+    return { blocked, soft, boost }
+  }
+
+  // 歌手是否命中某个名单
+  function hitsArtists(track, list) {
+    if (!list.size) return false
+    return artistKeysOf(track).some(key => list.has(key))
+  }
+
+  // 同一首歌的稳定键：歌名+歌手归一化，跨来源、跨 id 都能对上
+  function trackMatchKey(track) {
+    return normalizeMatchText(`${track?.name || ''}${track?.singer || ''}`)
+  }
+
+  // 读取 7 天内的已播记录
+  function readSeenKeys() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(FM_SEEN_KEY) || '{}')
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return new Set()
+      const now = Date.now()
+      return new Set(
+        Object.entries(raw)
+          .filter(([, at]) => now - (Number(at) || 0) <= FM_SEEN_TTL)
+          .map(([key]) => key),
+      )
+    } catch (_) {
+      return new Set()
+    }
+  }
+
+  // 记下这首已经播过，7 天内不再重复推荐
+  function markSeen(track) {
+    const key = trackMatchKey(track)
+    if (!key) return
+    let raw
+    try {
+      raw = JSON.parse(localStorage.getItem(FM_SEEN_KEY) || '{}')
+    } catch (_) {
+      raw = {}
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) raw = {}
+    const now = Date.now()
+    raw[key] = now
+    const kept = Object.entries(raw)
+      .filter(([, at]) => now - (Number(at) || 0) <= FM_SEEN_TTL)
+      .sort((left, right) => (Number(right[1]) || 0) - (Number(left[1]) || 0))
+      .slice(0, FM_SEEN_LIMIT)
+    saveJson(FM_SEEN_KEY, Object.fromEntries(kept))
+  }
+
+  // 搜索/词库候选是否是可用的原版歌：剔除伴奏、翻唱、现场和异常时长。
+  // 本地收藏不做这一步，用户主动收藏的版本要原样保留
+  function isFreshCandidate(track) {
+    if (!track?.id) return false
+    if (BAD_VERSION.test(String(track.name || ''))) return false
+    const seconds = intervalSeconds(track.interval)
+    if (seconds && (seconds < MIN_TRACK_SECONDS || seconds > MAX_TRACK_SECONDS)) return false
+    return true
+  }
+
+  // 候选过滤：排除已在本轮队列里的歌，以及被反复跳过的歌手
+  function acceptTrack(track, exclude, blocked) {
+    if (!track?.id) return false
+    if (exclude?.has(guessTrackKey(track))) return false
+    return !hitsArtists(track, blocked)
+  }
+
+  // 种子抽取：最近播放权重从 1 平滑衰减到 0.4，收藏固定 0.6，
+  // 让电台跟着最近在听的东西走，而不是永远围着收藏里的几位歌手转；
+  // 同一位歌手只取最高权重，避免多首歌重复叠加
+  function pickSeedArtists(limit, blocked, boost) {
+    const scores = new Map()
+    const add = (track, weight) => {
+      for (const name of singerParts(track)) {
+        const key = normalizeMatchText(name)
+        if (!key || blocked.has(key)) continue
+        const gain = boost.has(key) ? weight * 1.4 : weight
+        const prev = scores.get(key)
+        if (!prev) scores.set(key, { name, score: gain })
+        else if (gain > prev.score) prev.score = gain
+      }
+    }
+    const recent = tempList.value.slice(0, 12)
+    recent.forEach((track, i) => {
+      add(track, 1 - 0.6 * (i / Math.max(1, recent.length - 1)))
+    })
+    for (const track of favorites.value) add(track, 0.6)
+    const items = [...scores.values()]
+    const picked = []
+    while (picked.length < limit && items.length) {
+      const total = items.reduce((sum, item) => sum + item.score, 0)
+      let roll = Math.random() * total
+      let index = 0
+      for (; index < items.length - 1; index += 1) {
+        roll -= items[index].score
+        if (roll <= 0) break
+      }
+      picked.push(items[index].name)
+      items.splice(index, 1)
+    }
+    return picked
+  }
+
+  // 本地池抽取：收藏权重 3，最近播放按位置从 1 平滑衰减到 0.5；
+  // skipKeys 是最近听过的歌，避免脱队后又被重推
+  function pickLocalTracks(limit, exclude, blocked, skipKeys) {
     const items = []
     const seen = new Set()
     for (const track of favorites.value) {
-      if (!track?.id) continue
+      if (!acceptTrack(track, exclude, blocked)) continue
+      if (skipKeys?.has(trackMatchKey(track))) continue
       const key = guessTrackKey(track)
       if (seen.has(key)) continue
       seen.add(key)
@@ -75,7 +285,8 @@ export function useGuess(options = {}) {
     const recent = tempList.value
     for (let i = 0; i < recent.length; i += 1) {
       const track = recent[i]
-      if (!track?.id) continue
+      if (!acceptTrack(track, exclude, blocked)) continue
+      if (skipKeys?.has(trackMatchKey(track))) continue
       const key = guessTrackKey(track)
       if (seen.has(key)) continue
       seen.add(key)
@@ -96,104 +307,125 @@ export function useGuess(options = {}) {
     return picked
   }
 
-  // 只负责生成队列，不播放；预取和点击共用
-  async function buildGuessQueue() {
-    const pool = []
+  // 只负责生成队列，不播放；预取、起播和续播共用。
+  // exclude 用于续播时排除已在队列里的歌，limit 控制单批数量
+  async function buildGuessQueue({ limit = GUESS_LIMIT, exclude = null } = {}) {
+    const { blocked, soft, boost } = tasteRules()
+    // 已听集合 = 收藏/最近 + 7 天内 FM 播过的，统一按歌名+歌手去重
     const seen = new Set()
+    const heard = new Set()
     for (const track of [...favorites.value, ...tempList.value]) {
       if (!track?.id) continue
-      const key = guessTrackKey(track)
-      if (seen.has(key)) continue
-      seen.add(key)
-      pool.push(track)
+      seen.add(guessTrackKey(track))
+      heard.add(trackMatchKey(track))
     }
-    const seeds = []
-    // 收藏优先，其次按最近播放顺序补充歌手种子
-    for (const track of [...shuffleList(favorites.value), ...tempList.value]) {
-      const singer = String(track?.singer || '').trim()
-      if (!singer) continue
-      // 合唱歌曲拆成单个歌手，逐个作为种子
-      for (const part of singer.split(/[/、,&，;；]/)) {
-        const name = part.trim()
-        if (!name || seeds.includes(name)) continue
-        seeds.push(name)
-        if (seeds.length >= 3) break
-      }
-      if (seeds.length >= 3) break
-    }
-    const heard = new Set(pool.map(track => normalizeMatchText(`${track.name}${track.singer}`)))
+    // 种子歌手按最近播放加权抽取，被反复跳过的歌手不再参与
+    const seeds = pickSeedArtists(3, blocked, boost)
+    const played = readSeenKeys()
+    for (const key of played) heard.add(key)
+    // 几个种子并行搜索：串行时最坏要等三次超时，并行只需等一次
+    const seedResults = await Promise.all(
+      shuffleList(seeds).map(async seed => ({
+        seed,
+        list: await withTimeout(invoke('search_music', { keyword: seed, limit: 8, page: 0 }), []),
+      })),
+    )
     const artistFresh = []
-    for (const seed of shuffleList(seeds)) {
-      const seedKey = normalizeMatchText(seed)
-      try {
-        const list = await invoke('search_music', { keyword: seed, limit: 8, page: 0 })
-        for (const track of Array.isArray(list) ? list : []) {
-          if (!track?.id) continue
-          if (!normalizeMatchText(track.singer).includes(seedKey)) continue
-          const key = guessTrackKey(track)
-          if (seen.has(key)) continue
-          const match = normalizeMatchText(`${track.name}${track.singer}`)
-          if (heard.has(match)) continue
-          seen.add(key)
-          heard.add(match)
-          artistFresh.push(track)
-          if (artistFresh.length >= 10) break
-        }
-      } catch (_) {}
+    for (const { seed, list } of seedResults) {
       if (artistFresh.length >= 10) break
-    }
-    // 冷启动兜底：没有收藏/历史，或同歌手没取到内容时，
-    // 从固定歌手池抽 6 位不同歌手的经典歌，按歌名+歌手在酷我找可播放版本
-    const lexiconFresh = []
-    if (seeds.length === 0 || !artistFresh.length) {
-      const picks = []
-      const usedArtists = new Set()
-      for (const item of shuffleList(commonMusic)) {
-        if (!item?.name || !item?.singer) continue
-        const artist = classicArtistOf(item.singer)
-        if (!artist || usedArtists.has(artist)) continue
-        usedArtists.add(artist)
-        picks.push(item)
-        if (picks.length >= 6) break
-      }
-      const tracks = await Promise.all(
-        picks.map(item => findKwFallback({ name: item.name, singer: item.singer })),
-      )
-      for (const track of tracks) {
-        if (!track?.id) continue
+      const seedKey = normalizeMatchText(seed)
+      for (const track of Array.isArray(list) ? list : []) {
+        if (!acceptTrack(track, exclude, blocked)) continue
+        if (!isFreshCandidate(track)) continue
+        if (!normalizeMatchText(track.singer).includes(seedKey)) continue
         const key = guessTrackKey(track)
         if (seen.has(key)) continue
-        const match = normalizeMatchText(`${track.name}${track.singer}`)
+        const match = trackMatchKey(track)
         if (heard.has(match)) continue
         seen.add(key)
         heard.add(match)
-        lexiconFresh.push(track)
+        artistFresh.push(track)
+        if (artistFresh.length >= 10) break
       }
     }
-    // 本地收藏/最近、同歌手、内置词库三路轮流混排，避免连续同源
+    // 探索位：每批固定混入种子歌手之外的经典歌，避免电台越听越窄；
+    // 冷启动没有种子时扩到 6 首，保证空白态也能凑出一队
+    const explore = await withTimeout(
+      pickExploreTracks(seeds, exclude, blocked, heard, seen),
+      [],
+      FM_EXPLORE_TIMEOUT,
+    )
+    // 配额混排：同歌手最多占本批 45%，其余由本地收藏和探索位填满，避免整批都是一个人
     const groups = [
-      pickLocalTracks(6),
-      shuffleList(artistFresh).slice(0, 8),
-      shuffleList(lexiconFresh).slice(0, 6),
+      { tracks: shuffleList(artistFresh), max: Math.max(2, Math.round(limit * 0.45)), used: 0 },
+      { tracks: pickLocalTracks(6, exclude, blocked, played), max: Infinity, used: 0 },
+      { tracks: explore, max: Infinity, used: 0 },
     ]
     const queue = []
-    // 同一歌手最多 2 首，避免整批都是一个人
     const artistCount = new Map()
-    while (queue.length < GUESS_LIMIT && groups.some(group => group.length)) {
+    const albumUsed = new Set()
+    let lastArtists = []
+    while (queue.length < limit && groups.some(group => group.tracks.length)) {
       for (const group of groups) {
-        if (queue.length >= GUESS_LIMIT) continue
-        const track = group.shift()
-        if (!track) continue
-        const artist = normalizeMatchText(track.singer || '')
-        if (artist) {
-          const count = artistCount.get(artist) || 0
-          if (count >= 2) continue
-          artistCount.set(artist, count + 1)
+        if (queue.length >= limit) break
+        // 达到配额的组直接清空，避免剩下的候选把循环一直占着
+        if (group.used >= group.max) {
+          group.tracks.length = 0
+          continue
         }
+        const track = group.tracks.shift()
+        if (!track) continue
+        // 同一歌手最多 2 首（被跳过的 1 首、常听的 3 首），合唱曲按每位歌手分别计数
+        const artists = artistKeysOf(track)
+        let cap = 2
+        if (hitsArtists(track, soft)) cap = 1
+        else if (hitsArtists(track, boost)) cap = 3
+        if (artists.some(key => (artistCount.get(key) || 0) >= cap)) continue
+        // 相邻两首不要同一位歌手，同一张专辑最多 1 首
+        if (artists.some(key => lastArtists.includes(key))) continue
+        const album = normalizeMatchText(track.album || '')
+        if (album && albumUsed.has(album)) continue
+        for (const key of artists) artistCount.set(key, (artistCount.get(key) || 0) + 1)
+        if (album) albumUsed.add(album)
+        lastArtists = artists
+        group.used += 1
         queue.push(track)
       }
     }
     return queue
+  }
+
+  // 探索位候选：从内置经典歌手池里抽，排除当前种子歌手、已跳过的歌手和已入队的歌
+  async function pickExploreTracks(seeds, exclude, blocked, heard, seen) {
+    const limit = seeds.length ? 2 : 6
+    const seedKeys = new Set(seeds.map(normalizeMatchText))
+    const picks = []
+    const usedArtists = new Set()
+    for (const item of shuffleList(commonMusic)) {
+      if (picks.length >= limit) break
+      if (!item?.name || !item?.singer) continue
+      const artist = classicArtistOf(item.singer)
+      if (!artist || usedArtists.has(artist) || seedKeys.has(artist)) continue
+      if (blocked.has(artist)) continue
+      usedArtists.add(artist)
+      picks.push(item)
+    }
+    const tracks = await Promise.all(
+      picks.map(item => findKwFallback({ name: item.name, singer: item.singer })),
+    )
+    const result = []
+    for (const track of tracks) {
+      if (!acceptTrack(track, exclude, blocked)) continue
+      if (!isFreshCandidate(track)) continue
+      const key = guessTrackKey(track)
+      if (seen.has(key)) continue
+      const match = trackMatchKey(track)
+      if (heard.has(match)) continue
+      seen.add(key)
+      heard.add(match)
+      result.push(track)
+    }
+    return result
   }
 
   // 搜索页空白态提前生成队列，点击时不用再等“挑选”
@@ -233,22 +465,83 @@ export function useGuess(options = {}) {
       starting.value = true
       await play(0, queue)
     } catch (e) {
-      error.value = '生成猜你喜欢失败：' + friendlyError(e)
+      error.value = '生成私人FM失败：' + friendlyError(e)
     } finally {
       guessing.value = false
       starting.value = false
     }
   }
 
-  // 当前播放的歌曲是否属于猜你喜欢队列（加歌进队列不会影响判断）
-  const inGuessQueue = computed(() => {
-    const track = current.value
-    if (!track || !guessQueue.value) return false
+  // 当前曲是否还在私人FM 队列里
+  function inGuessQueueNow(track) {
     const key = guessTrackKey(track)
-    return guessQueue.value.some(item => guessTrackKey(item) === key)
-  })
+    return guessQueueRef.some(item => guessTrackKey(item) === key)
+  }
 
-  // 猜你喜欢卡片：只负责开始播放，不再切换暂停
+  // 私人FM：播放不足 30 秒就切走，记为一次跳过；无论听多久都记入已播
+  function noteGuessSkip(track, playedSeconds) {
+    if (!track?.id || !guessQueueRef) return
+    if (!inGuessQueueNow(track)) return
+    markSeen(track)
+    if (!(Number(playedSeconds) < FM_SKIP_SECONDS)) return
+    recordTaste(artistKeysOf(track), 'skip')
+  }
+
+  // 顺序播完一整首，记为一次喜欢：抵消跳过，并放宽该歌手的配额
+  function noteGuessLike(track) {
+    if (!track?.id || !guessQueueRef) return
+    if (!inGuessQueueNow(track)) return
+    markSeen(track)
+    recordTaste(artistKeysOf(track), 'like')
+  }
+
+  // 队列快播完时后台续一批歌：私人FM不设终点，只有确实拿不到新歌时才停。
+  // 正在补歌时复用同一个任务，播放走到末尾时可以直接等它出结果
+  let fillingTask = null
+  function fillGuessQueue() {
+    if (fillingTask) return fillingTask
+    if (!guessQueueRef || !playingList || !currentIndex) return Promise.resolve(false)
+    const list = playingList.value
+    if (list.length - currentIndex.value - 1 > FM_FILL_AHEAD) return Promise.resolve(false)
+    fillingTask = appendToGuessQueue(list).finally(() => { fillingTask = null })
+    return fillingTask
+  }
+
+  async function appendToGuessQueue(list) {
+    try {
+      const exclude = new Set(list.map(guessTrackKey))
+      const more = await buildGuessQueue({ limit: FM_FILL_BATCH, exclude })
+      // 补歌期间用户可能切到别的列表，旧结果直接丢弃
+      if (!guessQueueRef || playingList.value !== list || !more.length) return false
+      let merged = [...list, ...more]
+      let index = currentIndex.value
+      // 已播完的更早曲目不再需要，从头部移除，控制队列长度
+      const drop = index - FM_KEEP_BACK
+      if (drop > 0) {
+        merged = merged.slice(drop)
+        index -= drop
+      }
+      playingList.value = merged
+      currentIndex.value = index
+      // 用响应式数组本身续上标记，后续 play 传入的 list 与它引用一致
+      setGuessQueue(playingList.value)
+      return true
+    } catch (_) {
+      return false
+    }
+  }
+
+  // 播放每前进一首就检查一次剩余数量，快播完时补歌
+  if (playingList && currentIndex) {
+    watch([playingList, currentIndex], () => {
+      if (guessQueueRef) void fillGuessQueue()
+    })
+  }
+
+  // 当前播放的歌曲是否属于私人FM队列（加歌进队列不会影响判断）
+  const inGuessQueue = computed(() => Boolean(guessQueue.value) && inGuessQueueNow(current.value))
+
+  // 私人FM卡片：只负责开始播放，不再切换暂停
   function onGuessClick() {
     if (guessing.value || starting.value || inGuessQueue.value) return
     void playGuessYouLike()
@@ -287,7 +580,7 @@ export function useGuess(options = {}) {
     return url
   }
 
-  // 取样池 = 最近播放 + 收藏（与猜你喜欢队列的数据来源一致）；
+  // 取样池 = 最近播放 + 收藏（与私人FM队列的数据来源一致）；
   // 用当天日期做洗牌种子：同一天内容没变就不跳动，跨天自动换一批
   async function loadGuessCovers() {
     if (guessCoversLoading) return
@@ -339,6 +632,9 @@ export function useGuess(options = {}) {
     onGuessClick,
     playGuessYouLike,
     prefetchGuessQueue,
+    noteGuessSkip,
+    noteGuessLike,
+    fillGuessQueue,
     loadGuessCovers,
     onGuessCoverError,
   }

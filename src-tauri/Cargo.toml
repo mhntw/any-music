@@ -1,6 +1,6 @@
 [package]
 name = "anymusic"
-version = "0.1.52"
+version = "0.1.53"
 description = "A lightweight music player prototype"
 authors = ["Some Music"]
 edition = "2021"

@@ -661,6 +661,7 @@ onMounted(() => {
   window.addEventListener('contextmenu', onAppContextMenu)
   window.addEventListener('click', closeCtxMenu)
   window.addEventListener('resize', closeCtxMenu)
+  window.addEventListener('resize', updateQueuePanelLayout)
   window.addEventListener('blur', closeCtxMenu)
   window.addEventListener('scroll', closeCtxMenu, true)
   window.addEventListener('unhandledrejection', onUnhandledRejection)
@@ -735,6 +736,9 @@ const {
   getActiveId: () => activeId.value,
   getDefaultList: () => tracks.value,
   onPlayed: track => addRecentTrack(track),
+  onSkip: (track, seconds) => noteGuessSkip(track, seconds),
+  onComplete: track => noteGuessLike(track),
+  onQueueEnd: () => fillGuessQueue(),
   isGuessQueue: list => isGuessQueueList(list),
   clearGuessQueue: () => clearGuessQueueState(),
 })
@@ -833,7 +837,7 @@ const {
   search: () => search(),
 })
 
-// 猜你喜欢（推荐队列、封面拼贴）独立成 composable
+// 私人FM（推荐队列、封面拼贴）独立成 composable
 const {
   guessing,
   guessQueue,
@@ -845,6 +849,9 @@ const {
   inGuessQueue,
   onGuessClick,
   prefetchGuessQueue,
+  noteGuessSkip,
+  noteGuessLike,
+  fillGuessQueue,
   loadGuessCovers,
   onGuessCoverError,
 } = useGuess({
@@ -857,9 +864,11 @@ const {
   error,
   findKwFallback,
   resolveTrackUrl,
+  playingList,
+  currentIndex,
 })
 
-// 队列增删/排序会生成新数组；原队列是猜你喜欢时把标记换到新数组上
+// 队列增删/排序会生成新数组；原队列是私人FM时把标记换到新数组上
 watch(playingList, next => {
   if (guessQueue.value) setGuessQueue(next)
 })
@@ -1044,7 +1053,7 @@ const bgRgb = computed(() => {
 const bgColorCache = new Map()
 let bgColorSeq = 0
 let bgColorTimer = 0
-// 空白态猜你喜欢的预生成延时
+// 空白态私人FM的预生成延时
 let guessPrefetchTimer = 0
 
 // 颜色缓存持久化，重启后同一封面不再重复下载取色
@@ -1212,8 +1221,41 @@ function removeQueueDragListeners() {
 
 // 队列抽屉按需渲染，打开后再挂载 Sortable，关闭或卸载时销毁
 let queueSortableToken = 0
-// 队列为空时列表节点会被移除，重新加入歌曲后需要重新挂载拖拽
-const queueHasList = computed(() => playingList.value.length > 0)
+// 私人FM 没有可管理的队列：只展示当前播放的歌曲，后续由算法实时补充
+const queueHasList = computed(() => playingList.value.length > 0 && !inGuessQueue.value)
+
+// 面板左边缘贴专辑列左边界，整列被盖住，不会露出半截专辑名。
+// top 与头部高度直接量列表表头：列宽是百分比，只有实测才能保证两栏逐行对齐
+const queuePanelStyle = ref({})
+// 收藏页的列表不在 .content 下，页面上也可能同时存在多个隐藏列表，
+// 所以不限定容器，只量当前可见的那一个
+function firstVisible(selector) {
+  return [...document.querySelectorAll(selector)].find(el => el.getClientRects().length > 0) || null
+}
+function updateQueuePanelLayout() {
+  const style = {}
+  const head = firstVisible('.result-head')
+  if (head) {
+    const rect = head.getBoundingClientRect()
+    style.top = `${Math.round(rect.top)}px`
+    style['--queue-head-h'] = `${rect.height}px`
+  }
+  const row = firstVisible('.results .track')
+  if (row) style['--queue-row-h'] = `${row.getBoundingClientRect().height}px`
+  const album = firstVisible('.col-album')
+  const albumRect = album?.getBoundingClientRect()
+  if (albumRect && albumRect.width > 0 && albumRect.left > 0) {
+    const width = Math.round(window.innerWidth - albumRect.left)
+    const max = Math.round(window.innerWidth - 56)
+    style.width = `${Math.min(Math.max(width, 240), max)}px`
+  }
+  queuePanelStyle.value = style
+}
+
+watch(queueOpen, open => {
+  if (open) updateQueuePanelLayout()
+})
+
 watch([queueOpen, queueHasList], async ([open, hasList]) => {
   const token = ++queueSortableToken
   queueSortable?.destroy()
@@ -1224,6 +1266,8 @@ watch([queueOpen, queueHasList], async ([open, hasList]) => {
   await nextTick()
   // 打开后立刻关闭，或期间又开关过一次时，放弃这次挂载
   if (token !== queueSortableToken || !queueOpen.value || !queueListEl.value) return
+  // 长队列打开时直接定位到正在播放的那首，不用自己往下找
+  queueListEl.value.querySelector('.queue-item.active')?.scrollIntoView({ block: 'center' })
   queueSortable = Sortable.create(queueListEl.value, {
     animation: 150,
     forceFallback: true,
@@ -1337,6 +1381,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('contextmenu', onAppContextMenu)
   window.removeEventListener('click', closeCtxMenu)
   window.removeEventListener('resize', closeCtxMenu)
+  window.removeEventListener('resize', updateQueuePanelLayout)
   window.removeEventListener('blur', closeCtxMenu)
   window.removeEventListener('scroll', closeCtxMenu, true)
   window.removeEventListener('unhandledrejection', onUnhandledRejection)
@@ -1368,7 +1413,7 @@ onMounted(async () => {
   void loadGuessCovers()
   // 预热 B站会话，避免首次兜底时额外等待 Cookie 与密钥初始化
   void invoke('warm_bili').catch(() => {})
-  // 空白态提前生成猜你喜欢队列，点击播放时省去挑选等待
+  // 空白态提前生成私人FM队列，点击播放时省去挑选等待
   guessPrefetchTimer = setTimeout(() => {
     if (activeNav.value === 'search' && !searched.value) prefetchGuessQueue()
   }, 1500)
@@ -1522,13 +1567,13 @@ onMounted(async () => {
       <main class="content" :class="{ 'content-fixed': activeNav === 'favorite' || (activeNav === 'search' && !searched) }">
         <template v-if="activeNav === 'search'">
           <div v-if="!searched" class="blank-view">
-            <div class="guess-title">{{ guessing ? '正在挑选…' : '猜你喜欢' }}</div>
+            <div class="guess-title">{{ guessing ? '正在挑选…' : '私人FM' }}</div>
             <button
               class="guess-card"
               :class="{ 'is-active': inGuessQueue }"
               type="button"
               :disabled="guessing"
-              :aria-label="inGuessQueue ? '正在播放猜你喜欢' : '播放猜你喜欢'"
+              :aria-label="inGuessQueue ? '正在播放私人FM' : '播放私人FM'"
               @click="onGuessClick"
             >
               <span class="guess-covers" aria-hidden="true">
@@ -1816,15 +1861,24 @@ onMounted(async () => {
     />
 
     <Transition name="queue-drawer">
-      <div v-if="queueOpen" class="queue-panel" @click.stop="closeCtxMenu">
+      <div v-if="queueOpen" class="queue-panel" :style="queuePanelStyle" @click.stop="closeCtxMenu">
         <div class="queue-head">
-          <span>播放队列 · {{ playingList.length }} 首</span>
+          <span>{{ inGuessQueue ? '私人FM' : '播放队列 · ' + playingList.length + ' 首' }}</span>
           <div class="queue-head-actions">
-            <button v-if="playingList.length" type="button" class="lx-text-btn" @click="clearQueue">清空队列</button>
+            <button v-if="playingList.length && !inGuessQueue" type="button" class="lx-text-btn" @click="clearQueue">清空队列</button>
             <button type="button" class="queue-close" aria-label="收起播放队列" @click="queueOpen = false">×</button>
           </div>
         </div>
-        <ul v-if="playingList.length" ref="queueListEl" class="queue-list">
+        <template v-if="inGuessQueue">
+          <ul class="queue-list queue-list-fm">
+            <li v-if="current" class="queue-item active">
+              <span class="queue-name">{{ current.name }}</span>
+              <span class="queue-singer">{{ current.singer }}</span>
+            </li>
+          </ul>
+          <p class="queue-fm-hint">私人FM实时推荐歌曲，只显示当前播放。</p>
+        </template>
+        <ul v-else-if="playingList.length" ref="queueListEl" class="queue-list">
           <li
             v-for="(track, index) in playingList"
             :key="`${track.source || 'kw'}:${track.id}`"
@@ -1833,7 +1887,6 @@ onMounted(async () => {
             @dblclick="onQueueItemClick(index)"
             @contextmenu.prevent.stop="openQueueCtxMenu($event, index)"
           >
-            <span class="queue-index">{{ index + 1 }}</span>
             <span class="queue-name">{{ track.name }}</span>
             <span class="queue-singer">{{ track.singer }}</span>
           </li>

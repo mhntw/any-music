@@ -211,7 +211,7 @@ button, input { font: inherit; }
 }
 .history-chip:hover { background: var(--bg-chip-hover); }
 .history-chip:active { background: var(--primary-alpha); }
-/* 搜索首页 · 猜你喜欢：标题在卡片外上方，封面不被遮挡 */
+/* 搜索首页 · 私人FM：标题在卡片外上方，封面不被遮挡 */
 .guess-title {
   flex: none;
   margin: 16px 15px 0;
@@ -250,7 +250,7 @@ button, input { font: inherit; }
 .guess-card:disabled .guess-play { display: none; }
 .guess-play .icon { width: 18px; height: 18px; }
 .guess-card:disabled { cursor: default; }
-/* 猜你喜欢正在播放：底部渐变 + 半透明胶囊，保证在拼图封面上清晰可读 */
+/* 私人FM正在播放：底部渐变 + 半透明胶囊，保证在拼图封面上清晰可读 */
 .guess-card.is-active { cursor: default; }
 .guess-playing {
   position: absolute; left: 0; right: 0; bottom: 0;
@@ -466,7 +466,7 @@ button, input { font: inherit; }
   flex: 1 1 auto; min-width: 0; overflow: hidden;
   color: var(--font); font-size: var(--fs-13);
 }
-.name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-12); }
 /* 标出非默认来源（如 B站） */
 .source-tag {
   flex: none;
@@ -818,8 +818,8 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 
 /* 播放队列：从右侧滑出的全高抽屉 */
 .queue-panel {
-  position: fixed; top: 54px; right: 0; bottom: 70px; z-index: 50;
-  width: min(320px, calc(100vw - 56px));
+  position: fixed; top: 80px; right: 0; bottom: 70px; z-index: 50;
+  width: min(280px, calc(100vw - 56px));
   display: flex; flex-direction: column;
   background: rgba(var(--bg-rgb, 26, 28, 34), .8);
   border-left: 1px solid var(--separator);
@@ -828,15 +828,17 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
   box-shadow: -12px 0 32px var(--shadow);
   overflow: hidden;
 }
+/* macOS 顶栏给红绿灯留了 72px，面板跟着下移，否则会盖住顶栏 */
+[data-os="macos"] .queue-panel { top: 88px; }
 .queue-drawer-enter-active,
 .queue-drawer-leave-active { transition: transform .2s ease, opacity .2s ease; }
 .queue-drawer-enter-from,
 .queue-drawer-leave-to { transform: translateX(100%); opacity: 0; }
 .queue-head {
   flex: none; display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 16px;
+  height: var(--queue-head-h, 28px); padding: 0 10px 0 13px;
   border-bottom: 1px solid var(--border-soft);
-  font-size: var(--fs-12); color: var(--font-label);
+  font-size: var(--fs-11); color: var(--font-label);
 }
 .queue-head-actions { display: flex; align-items: center; gap: 4px; }
 .queue-close {
@@ -844,19 +846,26 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
   background: none; color: var(--font-label); font-size: var(--fs-16); line-height: 1; cursor: pointer;
 }
 .queue-close:hover { background: var(--bg-hover); color: var(--font); }
-.queue-list { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 4px; overflow-y: auto; user-select: none; -webkit-user-select: none; }
+.queue-list { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0; overflow-y: auto; user-select: none; -webkit-user-select: none; }
 .queue-item {
-  display: flex; align-items: center; gap: 6px;
-  padding: 9px 8px 9px 6px; border-radius: 4px;
-  font-size: var(--fs-13); color: var(--font); cursor: grab;
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px 8px 13px; border-radius: 4px;
+  min-height: var(--queue-row-h, 0);
+  color: var(--font); cursor: grab;
   -webkit-user-drag: none;
 }
 .queue-item:hover { background: var(--bg-hover); }
 .queue-item.active { color: var(--primary); background: var(--primary-alpha); }
 .queue-item.queue-sort-chosen { cursor: grabbing; }
 .queue-item.queue-sort-ghost { opacity: .35; }
-.queue-index { flex: none; width: 18px; text-align: right; color: var(--font-muted); font-size: var(--fs-11); }
-.queue-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 私人FM 队列只展示当前曲，不可拖拽，下面紧跟一句说明 */
+.queue-list-fm { flex: none; }
+.queue-list-fm .queue-item { cursor: default; }
+.queue-fm-hint {
+  margin: 0; padding: 2px 13px 12px;
+  font-size: var(--fs-12); line-height: 1.7; color: var(--font-label);
+}
+.queue-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-12); }
 .queue-singer {
   flex: none; max-width: 96px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

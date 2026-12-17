@@ -2,7 +2,7 @@
 name = "anymusic"
 version = "0.1.51"
 description = "A lightweight music player prototype"
-authors = ["Any Music"]
+authors = ["Some Music"]
 edition = "2021"
 
 [lib]

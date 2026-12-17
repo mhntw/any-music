@@ -120,8 +120,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: 'Any Music ${{ github.ref_name }}'
-          releaseBody: 'Any Music ${{ github.ref_name }}'
+          releaseName: 'Some Music ${{ github.ref_name }}'
+          releaseBody: 'Some Music ${{ github.ref_name }}'
           releaseDraft: false
           prerelease: false
           generateReleaseNotes: true

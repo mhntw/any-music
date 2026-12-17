@@ -40,7 +40,7 @@ fn webdav_file_url(base: &str) -> Result<String, String> {
 fn webdav_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("Any Music")
+        .user_agent("Some Music")
         // 不跟随重定向，避免被跳到登录页后把 HTML 当成“成功”
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -142,7 +142,7 @@ async fn webdav_verify(
         .map_err(|_| "上传后校验失败：云端返回的不是有效备份内容".to_string())?;
     let marker = parsed.get("app").and_then(Value::as_str);
     if marker != Some("any-music") {
-        return Err("上传后校验失败：云端内容不是 Any Music 备份".to_string());
+        return Err("上传后校验失败：云端内容不是 Some Music 备份".to_string());
     }
     Ok(())
 }

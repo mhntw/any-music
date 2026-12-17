@@ -469,7 +469,7 @@ async function restoreFromCloud() {
       password: syncConfig.value.password,
     }))
     if (parsed?.app !== 'any-music' || !parsed?.data || typeof parsed.data !== 'object') {
-      throw new Error('不是 Any Music 的备份文件')
+      throw new Error('不是 Some Music 的备份文件')
     }
     // 先校验类型再写入，避免损坏的备份把本地列表变成非数组
     const entries = []
@@ -771,7 +771,7 @@ if (IS_ANDROID) {
     () => {
       const track = displayTrack.value
       window.AndroidPlayback?.setMetadata?.(
-        String(track?.name || 'Any Music'),
+        String(track?.name || 'Some Music'),
         String(track?.singer || ''),
         String(track?.album || ''),
         Math.round((duration.value || 0) * 1000),

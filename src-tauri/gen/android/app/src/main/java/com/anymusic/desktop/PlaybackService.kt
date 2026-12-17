@@ -92,7 +92,7 @@ class PlaybackService : Service() {
     return builder
       .setContentTitle(PlaybackSession.currentTitle)
       .setContentText(PlaybackSession.currentArtist)
-      .setSubText("Any Music")
+      .setSubText("Some Music")
       .setSmallIcon(android.R.drawable.ic_media_play)
       .setContentIntent(open)
       .setCategory(Notification.CATEGORY_TRANSPORT)

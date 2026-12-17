@@ -20,7 +20,7 @@ object PlaybackSession {
   private var playing = false
   private var positionMs = 0L
   private var durationMs = 0L
-  private var title = "Any Music"
+  private var title = "Some Music"
   private var artist = ""
   private var album = ""
 
@@ -60,7 +60,7 @@ object PlaybackSession {
   }
 
   fun setMetadata(title: String, artist: String, album: String, durationMs: Long) {
-    this.title = title.ifEmpty { "Any Music" }
+    this.title = title.ifEmpty { "Some Music" }
     this.artist = artist
     this.album = album
     this.durationMs = durationMs.coerceAtLeast(0)

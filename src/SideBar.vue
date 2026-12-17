@@ -11,7 +11,7 @@ const emit = defineEmits(['search', 'list', 'dismiss'])
 <template>
   <aside class="aside" @click="emit('dismiss')">
     <button type="button" class="brand" @click="emit('search')">
-      <span class="brand-text">Any Music</span>
+      <span class="brand-text">Some Music</span>
     </button>
     <nav class="nav" role="toolbar" aria-label="主导航">
       <button

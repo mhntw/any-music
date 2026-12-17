@@ -186,11 +186,11 @@ async fn check_app_update(app: tauri::AppHandle) -> Result<AppUpdate, String> {
     let current = app.package_info().version.to_string();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
-        .user_agent("Any Music")
+        .user_agent("Some Music")
         .build()
         .map_err(|err| format!("网络初始化失败：{err}"))?;
     let response = client
-        .get("https://api.github.com/repos/mhntw/any-music/releases/latest")
+        .get("https://api.github.com/repos/mhntw/somemusic/releases/latest")
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -441,7 +441,7 @@ pub fn run() {
                 let icon = Image::from_bytes(include_bytes!("../icons/source.png"))?;
                 TrayIconBuilder::with_id("lyric-tray")
                     .icon_templated(icon)
-                    .tooltip("Any Music")
+                    .tooltip("Some Music")
                     .show_menu_on_left_click(false)
                     .on_tray_icon_event(|tray, event| {
                         if let TrayIconEvent::Click {

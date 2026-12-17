@@ -174,7 +174,7 @@ watch(
       <div class="bar-main">
         <div class="cover placeholder">♪</div>
         <div class="playing-info">
-          <div class="song-line"><span class="song-name">Any Music</span></div>
+          <div class="song-line"><span class="song-name">Some Music</span></div>
           <div class="bar-lyric">没有播放记录</div>
         </div>
       </div>

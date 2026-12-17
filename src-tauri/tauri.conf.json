@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Any Music",
+  "productName": "Some Music",
   "version": "0.1.51",
   "identifier": "com.anymusic.desktop",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Any Music",
+        "title": "Some Music",
         "width": 1100,
         "height": 760,
         "minWidth": 800,

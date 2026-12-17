@@ -103,7 +103,7 @@ pub async fn download_music(
                 .audio_dir()
                 .or_else(|_| app.path().home_dir())
                 .map_err(|err| format!("无法获取音乐目录：{err}"))?;
-            base.join("Any Music")
+            base.join("Some Music")
         }
     };
     std::fs::create_dir_all(&dir).map_err(|err| format!("创建下载目录失败：{err}"))?;

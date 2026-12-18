@@ -73,7 +73,7 @@ button, input { font: inherit; }
   transition: background-color 1s ease;
 }
 @media (prefers-reduced-motion: reduce) {
-  .app, .aside, .toolbar, .player, .queue-panel { transition: none; }
+  .app, .aside, .toolbar, .player { transition: none; }
 }
 
 /* ── 左侧导航 ─────────────────────────────────────── */
@@ -119,7 +119,8 @@ button, input { font: inherit; }
 /* 图标 16px 配 14px 文字：更贴近文字，视觉上不会再压过标题 */
 .nav-icon { width: 16px; height: 16px; flex: none; }
 
-.workspace { flex: 1; min-width: 0; min-height: 0; margin-left: 168px; display: flex; flex-direction: column; }
+/* 底部让出播放条高度：内容区自然停在底栏上沿，不需要各页面自己留白 */
+.workspace { flex: 1; min-width: 0; min-height: 0; margin-left: 168px; padding-bottom: 70px; display: flex; flex-direction: column; }
 
 /* macOS 透明标题栏：红绿灯叠在左上角，侧栏顶部给它让位 */
 [data-os="macos"] .aside { padding-top: 37px; }
@@ -291,8 +292,8 @@ button, input { font: inherit; }
 /* 列表页整体不滚动：工具条和表头固定，只有下面的列表滚动 */
 .my-list-main {
   flex: 1; min-width: 0; min-height: 0;
-  /* 与 .content 同一套内边距：宽屏居中 1100px，窄屏 22px，保证各页列的绝对位置一致 */
-  padding: 16px max(22px, calc((100% - 1100px) / 2));
+  /* 与 .content 同一套内边距；底部不再留白，列表一直填到播放条上沿 */
+  padding: 16px max(22px, calc((100% - 1100px) / 2)) 0;
   display: flex; flex-direction: column;
   overflow: hidden;
 }
@@ -303,7 +304,7 @@ button, input { font: inherit; }
   flex: none;
   display: flex; align-items: center; justify-content: space-between;
   padding: 2px 0 10px; font-size: var(--fs-12); color: var(--font-label);
-  /* 固定最小高度：队列面板里只有文字按钮，比列表页的 .lx-btn 矮，
+  /* 固定最小高度：工具条里只有文字按钮，比 .lx-btn 矮，
      不锁定高度会让表头与行整体上移 */
   min-height: 40px;
 }
@@ -404,7 +405,7 @@ button, input { font: inherit; }
 
 /* 内容区与底栏同为 1100px 居中：宽屏时两侧留白对齐，窄屏保持 22px */
 /* 内容区是唯一的滚动容器：顶栏固定在上方，列表不会从它下面穿过 */
-.content { flex: 1; min-height: 0; padding: 16px max(22px, calc((100% - 1100px) / 2)) 92px; overflow-y: auto; }
+.content { flex: 1; min-height: 0; padding: 16px max(22px, calc((100% - 1100px) / 2)) 0; overflow-y: auto; }
 /* 页面自身带滚动容器时，禁止外层再出现滚动条 */
 .content-fixed { overflow: hidden; }
 
@@ -425,6 +426,22 @@ button, input { font: inherit; }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 
+/* 「下一首播放」反馈：在右键位置弹出下一首图标，0.9 秒内放大、上浮、淡出 */
+.queued-mark {
+  position: fixed; z-index: 70;
+  width: 20px; height: 20px;
+  margin: -10px 0 0 10px;
+  color: var(--primary);
+  pointer-events: none;
+  animation: queued-mark .9s ease-out forwards;
+}
+@keyframes queued-mark {
+  0% { opacity: 0; transform: scale(.6) translateY(6px); }
+  25% { opacity: 1; transform: scale(1.15) translateY(0); }
+  55% { opacity: 1; transform: scale(1) translateY(0); }
+  100% { opacity: 0; transform: scale(1) translateY(-12px); }
+}
+
 .empty { text-align: center; padding-top: 12vh; color: var(--font-label); }
 .empty-icon {
   width: 64px; height: 64px; margin: 0 auto 16px;
@@ -437,12 +454,12 @@ button, input { font: inherit; }
 .empty p { margin: 0; font-size: var(--fs-12); }
 
 .results { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-/* 歌曲行与播放队列行共用的规格：内边距、圆角、悬停与选中底色。
+/* 歌曲行规格：内边距、圆角、悬停与选中底色。
    各列表只覆盖间距、列宽和特有状态，避免行高与缩进各写一套 */
 .list-row {
   display: flex; align-items: center;
   padding: 8px 10px 8px 13px; border-radius: 4px;
-  /* 固定行内文字行高：列表与队列共享同一值，两边行高才会完全一致 */
+  /* 固定行内文字行高，保证不同列表的行高完全一致 */
   line-height: 18px;
   transition: background .15s;
   /* 双击播放，避免双击选中文字 */
@@ -464,7 +481,6 @@ button, input { font: inherit; }
 .result-head {
   flex: none;
   display: flex; align-items: center; gap: 12px;
-  /* 与播放队列头部固定为同一高度，两栏首行才能严格对齐 */
   height: 28px; padding: 0 10px 0 13px;
   border-bottom: 1px solid var(--separator);
   background: rgb(var(--bg-rgb, 26, 28, 34));
@@ -830,49 +846,6 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 .bar-btn.active { color: var(--primary); }
 .bar-btn.active .icon { opacity: 1; }
 
-/* 播放队列：从右侧滑出的全高抽屉 */
-.queue-panel {
-  /* 默认宽度；打开时按专辑列左边界覆盖，盖住专辑与时长两列 */
-  position: fixed; top: 64px; right: 0; bottom: 70px; z-index: 50;
-  width: min(280px, calc(100vw - 56px));
-  /* 上边距与内容区一致，表头从这里开始，首行才能与主列表对齐 */
-  padding-top: 16px;
-  display: flex; flex-direction: column;
-  background: rgba(var(--bg-rgb, 26, 28, 34), .96);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  backdrop-filter: blur(20px) saturate(140%);
-  box-shadow: -12px 0 32px var(--shadow);
-  overflow: hidden;
-}
-/* macOS 顶栏给红绿灯留了 72px，面板跟着下移，否则会盖住顶栏 */
-[data-os="macos"] .queue-panel { top: 72px; }
-.queue-drawer-enter-active,
-.queue-drawer-leave-active { transition: transform .2s ease, opacity .2s ease; }
-.queue-drawer-enter-from,
-.queue-drawer-leave-to { transform: translateX(100%); opacity: 0; }
-/* 队列内容区复用 SongList：表头与行都保持主列表的原始结构 */
-.queue-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.queue-body .results { flex: 1; min-height: 0; overflow-y: auto; }
-/* 队列行可拖拽，拖出面板即删除 */
-.queue-body .track { cursor: grab; -webkit-user-drag: none; }
-.queue-panel-fm .track { cursor: default; }
-.queue-sort-chosen { cursor: grabbing; }
-.queue-sort-ghost { opacity: .35; }
-.queue-fm-hint {
-  flex: none; margin: 0; padding: 2px 13px 12px;
-  font-size: var(--fs-12); line-height: 1.7; color: var(--font-label);
-}
-.queue-empty {
-  flex: 1; display: flex; align-items: center; justify-content: center;
-  margin: 0; padding: 24px 12px; font-size: var(--fs-12); color: var(--font-label);
-}
-.queue-delete-hint {
-  position: absolute; left: 12px; right: 12px; bottom: 12px;
-  margin: 0; padding: 8px 10px; border-radius: 6px;
-  background: rgba(214, 69, 69, .92); color: #fff;
-  font-size: var(--fs-12); text-align: center; pointer-events: none;
-}
-
 /* 歌曲右键菜单 */
 .ctx-menu {
   position: fixed; z-index: 55;
@@ -1205,9 +1178,8 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
   .seek-range { height: 18px; }
   .seek-range::-webkit-slider-runnable-track { height: 18px; }
 
-  /* 全屏歌词与播放队列按移动端底栏高度贴边（桌面版是按侧栏 168px 让位的） */
+  /* 全屏歌词按移动端底栏高度贴边（桌面版是按侧栏 168px 让位的） */
   .lyric-stage { left: 0; bottom: 62px; }
-  .queue-panel { top: 56px; bottom: 62px; }
 }
 
 /* ── Android 极简版：没有侧栏，宽屏（平板/横屏）上内容与歌词也要贴左 ── */

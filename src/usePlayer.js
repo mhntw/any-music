@@ -12,9 +12,6 @@ import {
   createTtlCache,
   errorMessage,
   locateOrInsertTrack,
-  moveIndexAfterReorder,
-  moveQueueItem,
-  nextIndexAfterRemove,
   nextQueueIndex,
   nextSequentialIndex,
   friendlyError,
@@ -22,7 +19,6 @@ import {
   normalizeStoredTrack,
   pickQuality,
   pruneCache,
-  removeQueueItem,
   resolvedKey,
   saveJson,
   sourceLabelOf,
@@ -998,11 +994,12 @@ export function usePlayer(options = {}) {
   }
 
   // 下一首播放：按 source:id 去重后插到当前曲之后，不写入收藏、最近播放等来源数组
+  // 返回是否真的插入（点的是当前曲时什么都不做），调用方据此决定要不要给提示
   function enqueueTrack(track) {
-    if (!track?.id) return
+    if (!track?.id) return false
     const key = resolvedKey(track)
     const current = currentIndex.value
-    if (current >= 0 && playingList.value[current] && resolvedKey(playingList.value[current]) === key) return
+    if (current >= 0 && playingList.value[current] && resolvedKey(playingList.value[current]) === key) return false
     const list = playingList.value.slice()
     let index = current
     // 从后往前移除已有同曲，并同步修正当前曲下标
@@ -1020,6 +1017,7 @@ export function usePlayer(options = {}) {
     } else {
       currentIndex.value = index
     }
+    return true
   }
 
   // 单曲播放：保留现有队列，已存在则切换指针，不存在则插到当前曲之后播放
@@ -1037,54 +1035,6 @@ export function usePlayer(options = {}) {
       return
     }
     void play(index, list)
-  }
-
-  // 移除队列中的某一首：移除当前曲时自动续播下一首或回到上一首
-  function removeFromQueue(index) {
-    const list = playingList.value
-    if (!Number.isInteger(index) || index < 0 || index >= list.length) return
-    const next = removeQueueItem(list, index)
-    const removingCurrent = index === currentIndex.value
-    const wasPlaying = isPlaying.value
-    if (!next.length) {
-      resetAudio()
-      playingList.value = next
-      currentIndex.value = -1
-      isPlaying.value = false
-      clearGuessQueue()
-      return
-    }
-    currentIndex.value = nextIndexAfterRemove(currentIndex.value, index, next.length)
-    playingList.value = next
-    if (removingCurrent) {
-      if (wasPlaying) {
-        void play(currentIndex.value, next)
-        return
-      }
-      // 暂停状态下移除当前曲：只切换到下一首展示，不自动播放
-      resetAudio()
-      saveLastTrack(next[currentIndex.value])
-      void fetchExtras(next[currentIndex.value])
-    }
-  }
-
-  // 队列排序：把 from 位置的歌曲移动到 to，当前播放曲目保持不变
-  function reorderQueue(from, to) {
-    const list = playingList.value
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to) return
-    if (from < 0 || to < 0 || from >= list.length || to >= list.length) return
-    playingList.value = moveQueueItem(list, from, to)
-    currentIndex.value = moveIndexAfterReorder(currentIndex.value, from, to)
-  }
-
-  // 清空队列并停止播放，底栏保留上次歌曲信息
-  function clearQueue() {
-    resetAudio()
-    playingList.value = []
-    currentIndex.value = -1
-    isPlaying.value = false
-    clearGuessQueue()
-    try { localStorage.removeItem(queueKey) } catch (_) {}
   }
 
   // 音量跟随设置实时生效（音频元素挂载后才可用）
@@ -1128,9 +1078,6 @@ export function usePlayer(options = {}) {
     resetSourceHealth,
     enqueueTrack,
     playTrack,
-    removeFromQueue,
-    reorderQueue,
-    clearQueue,
     restoreQueue,
     restoreLastTrack,
     fetchExtras,

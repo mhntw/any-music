@@ -3,7 +3,6 @@ import { computed, reactive, ref, onMounted, onBeforeUnmount, watch, nextTick } 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import Sortable from 'sortablejs'
 import { intervalSeconds, pickFallbackTrack, splitSingers } from './match'
 import { friendlyError, resolvedKey, saveJson } from './utils'
 import { useLocalMusic } from './useLocalMusic'
@@ -60,6 +59,15 @@ watch(error, value => {
   if (!value) return
   errorTimer = setTimeout(() => { error.value = '' }, 5000)
 })
+// 「下一首播放」的反馈：在右键位置弹出一个下一首图标，不占布局、不挡点击
+const queuedMark = ref(null)
+let queuedMarkSeq = 0
+let queuedMarkTimer = null
+function showQueuedMark(x, y) {
+  queuedMark.value = { x, y, id: ++queuedMarkSeq }
+  clearTimeout(queuedMarkTimer)
+  queuedMarkTimer = setTimeout(() => { queuedMark.value = null }, 900)
+}
 // 音源脚本内部的 JSON 解析错误对用户没有意义，补一句可读的说明
 const displayError = computed(() => {
   const text = error.value
@@ -146,18 +154,8 @@ const sourceActions = {
   },
 }
 const lyricFull = ref(false)
-const queueOpen = ref(false)
 // 窄屏（移动端）下侧栏收成抽屉，由顶栏按钮开关
 const navOpen = ref(false)
-// 队列抽屉按需渲染，拖拽实例在打开后才挂载
-const queueBodyEl = ref(null)
-// 队列面板复用 SongList，真正可拖拽的是它内部的 .results
-function queueResultsEl() {
-  return queueBodyEl.value?.querySelector('.results') || null
-}
-const queueDragOut = ref(false)
-let queueSortable = null
-let queueDragEndAt = 0
 
 const activeNav = ref('search')
 const LIST_TAB_KEY = 'any-music-list-tab'
@@ -591,10 +589,6 @@ function onLyricEscape(event) {
     closeCtxMenu()
     return
   }
-  if (queueCtx.value) {
-    queueCtx.value = null
-    return
-  }
   // 评论抽屉在最上层，优先关它；再按一次才收起全屏歌词
   if (commentOpen.value) {
     closeComments()
@@ -608,7 +602,6 @@ function onLyricEscape(event) {
     return
   }
   if (lyricFull.value) lyricFull.value = false
-  else if (queueOpen.value) queueOpen.value = false
 }
 
 // 右键其它位置时收起歌曲菜单，并屏蔽 WebView 默认菜单；输入框保留系统菜单便于粘贴
@@ -665,7 +658,6 @@ onMounted(() => {
   window.addEventListener('contextmenu', onAppContextMenu)
   window.addEventListener('click', closeCtxMenu)
   window.addEventListener('resize', closeCtxMenu)
-  window.addEventListener('resize', updateQueuePanelWidth)
   window.addEventListener('blur', closeCtxMenu)
   window.addEventListener('scroll', closeCtxMenu, true)
   window.addEventListener('unhandledrejection', onUnhandledRejection)
@@ -726,9 +718,6 @@ const {
   resetSourceHealth,
   enqueueTrack,
   playTrack,
-  removeFromQueue,
-  reorderQueue,
-  clearQueue,
   restoreQueue,
   restoreLastTrack,
   fetchExtras,
@@ -956,15 +945,7 @@ function toggleComments() {
     closeComments()
     return
   }
-  // 评论抽屉和播放队列都在右侧，同时只开一个
-  queueOpen.value = false
   openComments(displayTrack.value)
-}
-
-function toggleQueue() {
-  queueOpen.value = !queueOpen.value
-  if (queueOpen.value) closeComments()
-  closeCtxMenu()
 }
 
 // 播放条封面：进入或退出全屏歌词
@@ -974,7 +955,6 @@ function toggleLyricFull() {
     return
   }
   lyricFull.value = true
-  queueOpen.value = false
 }
 
 // 评论数展示：过万折算，避免长数字撑开标题
@@ -1008,7 +988,6 @@ function searchSinger(track) {
   // 多歌手用 & / 、 等连接时取第一位，避免整串搜不到
   const singer = splitSingers(track?.singer)[0] || ''
   if (!singer || singer === '未知歌手') return
-  queueOpen.value = false
   keyword.value = singer
   void search()
 }
@@ -1138,10 +1117,6 @@ watch(
 // 歌曲右键菜单：下一首播放 / 喜欢 / 下载
 const ctxMenu = ref(null)
 const ctxMenuEl = ref(null)
-// 队列项右键菜单（只提供“从队列移除”）
-const queueCtx = ref(null)
-const queueCtxEl = ref(null)
-
 
 function openCtxMenu(event, track) {
   event.preventDefault()
@@ -1158,23 +1133,6 @@ function openCtxMenu(event, track) {
 }
 function closeCtxMenu() {
   ctxMenu.value = null
-  queueCtx.value = null
-}
-function openQueueCtxMenu(event, _track, index) {
-  event.preventDefault()
-  event.stopPropagation()
-  queueCtx.value = { x: event.clientX, y: event.clientY, index }
-  nextTick(() => {
-    const rect = queueCtxEl.value?.getBoundingClientRect()
-    if (!rect || !queueCtx.value) return
-    queueCtx.value.x = Math.max(8, Math.min(queueCtx.value.x, window.innerWidth - rect.width - 8))
-    queueCtx.value.y = Math.max(8, Math.min(queueCtx.value.y, window.innerHeight - rect.height - 8))
-  })
-}
-function ctxRemoveFromQueue() {
-  const index = queueCtx.value?.index
-  queueCtx.value = null
-  if (Number.isInteger(index)) removeFromQueue(index)
 }
 function ctxPlay() {
   const track = ctxMenu.value?.track
@@ -1182,8 +1140,12 @@ function ctxPlay() {
   if (track) playTrack(track)
 }
 function ctxPlayNext() {
-  enqueueTrack(ctxMenu.value?.track)
+  const track = ctxMenu.value?.track
+  const x = ctxMenu.value?.x
+  const y = ctxMenu.value?.y
   closeCtxMenu()
+  // 点的是当前播放的歌时 enqueueTrack 不做任何事，也就不给反馈
+  if (track && enqueueTrack(track)) showQueuedMark(x, y)
 }
 function ctxToggleFavorite() {
   const track = ctxMenu.value?.track
@@ -1203,104 +1165,6 @@ function ctxRemoveLocal() {
 
 // 切换左侧列表时回到顶部，避免沿用上一个列表的滚动位置
 watch(listTab, () => nextTick(() => myListMain.value?.scrollTo({ top: 0 })))
-
-// 拖拽时判断指针是否已离开队列列表，用于拖出删除
-function onQueueDragMove(event) {
-  const point = event.touches?.[0] || event
-  if (!Number.isFinite(point?.clientX)) return
-  const rect = queueResultsEl()?.getBoundingClientRect()
-  if (!rect) return
-  const margin = 12
-  queueDragOut.value =
-    point.clientX < rect.left - margin ||
-    point.clientX > rect.right + margin ||
-    point.clientY < rect.top - margin ||
-    point.clientY > rect.bottom + margin
-}
-
-function removeQueueDragListeners() {
-  window.removeEventListener('mousemove', onQueueDragMove, true)
-  window.removeEventListener('touchmove', onQueueDragMove, true)
-}
-
-// 队列抽屉按需渲染，打开后再挂载 Sortable，关闭或卸载时销毁
-let queueSortableToken = 0
-// 私人FM 没有可管理的队列：只展示当前播放的歌曲，后续由算法实时补充
-const queueHasList = computed(() => playingList.value.length > 0 && !inGuessQueue.value)
-
-// 面板宽度贴专辑列左边界：盖住专辑与时长列，序号/歌名/歌手仍露在左侧。
-// 队列里的列表用 compact 隐藏这两列，所以这里只会量到主列表的那一份
-const queuePanelWidth = ref('')
-function updateQueuePanelWidth() {
-  const album = [...document.querySelectorAll('.col-album')].find(el => el.getClientRects().length > 0)
-  const rect = album?.getBoundingClientRect()
-  if (!rect || rect.width <= 0 || rect.left <= 0) return
-  const width = Math.round(window.innerWidth - rect.left)
-  queuePanelWidth.value = `${Math.min(Math.max(width, 240), window.innerWidth - 56)}px`
-}
-
-watch(queueOpen, open => {
-  if (open) updateQueuePanelWidth()
-})
-
-// 队列直接复用主列表的 SongList，列宽、行高、字号与搜索结果完全一致
-const queueTracks = computed(() => {
-  if (inGuessQueue.value) return current.value ? [current.value] : []
-  return playingList.value
-})
-function onQueueSongPlay(_track, index) {
-  onQueueItemClick(index)
-}
-
-watch([queueOpen, queueHasList], async ([open, hasList]) => {
-  const token = ++queueSortableToken
-  queueSortable?.destroy()
-  queueSortable = null
-  removeQueueDragListeners()
-  queueDragOut.value = false
-  if (!open || !hasList) return
-  await nextTick()
-  // 打开后立刻关闭，或期间又开关过一次时，放弃这次挂载
-  const list = queueResultsEl()
-  if (token !== queueSortableToken || !queueOpen.value || !list) return
-  // 长队列打开时直接定位到正在播放的那首，不用自己往下找
-  list.querySelector('.track.active')?.scrollIntoView({ block: 'center' })
-  queueSortable = Sortable.create(list, {
-    animation: 150,
-    forceFallback: true,
-    fallbackOnBody: true,
-    ghostClass: 'queue-sort-ghost',
-    chosenClass: 'queue-sort-chosen',
-    onStart() {
-      window.addEventListener('mousemove', onQueueDragMove, true)
-      window.addEventListener('touchmove', onQueueDragMove, true)
-    },
-    onEnd(event) {
-      removeQueueDragListeners()
-      queueDragEndAt = Date.now()
-      const outside = queueDragOut.value
-      queueDragOut.value = false
-      if (event.oldIndex == null) return
-      if (outside) {
-        removeFromQueue(event.oldIndex)
-        return
-      }
-      if (event.newIndex == null) return
-      reorderQueue(event.oldIndex, event.newIndex)
-    },
-  })
-})
-
-// 拖拽结束后浏览器可能补发一次 click，短暂忽略避免误切歌
-function onQueueItemClick(index) {
-  if (Date.now() - queueDragEndAt < 200) return
-  // 点击正在播放的队列项：维持“继续”语义，不重新解析，也不把进度短暂归零
-  if (index === currentIndex.value && audio.value?.getAttribute('src')) {
-    if (!isPlaying.value) togglePlay()
-    return
-  }
-  play(index, playingList.value)
-}
 
 async function findKwFallback(track) {
   const keyword = `${track.name} ${track.singer || ''}`.trim()
@@ -1356,10 +1220,6 @@ function handleAndroidBack() {
     lyricFull.value = false
     return true
   }
-  if (queueOpen.value) {
-    queueOpen.value = false
-    return true
-  }
   if (activeNav.value !== 'search' || searched.value) {
     goHome()
     return true
@@ -1370,15 +1230,12 @@ function handleAndroidBack() {
 onBeforeUnmount(() => {
   clearTimeout(bgColorTimer)
   clearTimeout(guessPrefetchTimer)
-  queueSortable?.destroy()
-  queueSortable = null
-  removeQueueDragListeners()
+  clearTimeout(queuedMarkTimer)
   window.removeEventListener('keydown', onLyricEscape)
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('contextmenu', onAppContextMenu)
   window.removeEventListener('click', closeCtxMenu)
   window.removeEventListener('resize', closeCtxMenu)
-  window.removeEventListener('resize', updateQueuePanelWidth)
   window.removeEventListener('blur', closeCtxMenu)
   window.removeEventListener('scroll', closeCtxMenu, true)
   window.removeEventListener('unhandledrejection', onUnhandledRejection)
@@ -1426,7 +1283,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="app" :class="{ 'nav-open': navOpen, 'is-android': IS_ANDROID }" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="queueOpen = false; closeComments()">
+  <div class="app" :class="{ 'nav-open': navOpen, 'is-android': IS_ANDROID }" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="closeComments()">
     <!-- 侧栏 / 播放条图标 sprite；音量、播放模式、队列取自 Lucide（ISC 许可，lucide.dev） -->
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
       <defs>
@@ -1519,10 +1376,6 @@ onMounted(async () => {
           <path d="m7 22-4-4 4-4" />
           <path d="M21 13v1a4 4 0 0 1-4 4H3" />
           <path d="M11 10h1v4" />
-        </g>
-        <g id="icon-queue" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-          <rect width="18" height="18" x="3" y="3" rx="2" />
-          <path d="M15 3v18" />
         </g>
         <g id="icon-menu" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 5h16" />
@@ -1835,7 +1688,6 @@ onMounted(async () => {
       :playing="isPlaying"
       :favorite="isFavorite(displayTrack)"
       :comment-open="commentOpen"
-      :queue-open="queueOpen"
       :mode="playModeInfo"
       :volume="settings.volume"
       :muted="settings.muted"
@@ -1848,39 +1700,10 @@ onMounted(async () => {
       @toggle-favorite="toggleFavorite(displayTrack)"
       @toggle-comments="toggleComments(); closeCtxMenu()"
       @cycle-mode="cyclePlayMode(); closeCtxMenu()"
-      @toggle-queue="toggleQueue()"
       @toggle-mute="toggleMute"
       @toggle-lyric="toggleLyricFull()"
       @cover-error="onCoverError(displayTrack, currentCover)"
     />
-
-    <Transition name="queue-drawer">
-      <div v-if="queueOpen" class="queue-panel" :class="{ 'queue-panel-fm': inGuessQueue }" :style="queuePanelWidth ? { width: queuePanelWidth } : null" @click.stop="closeCtxMenu">
-        <div ref="queueBodyEl" class="queue-body">
-          <SongList
-            v-if="queueTracks.length"
-            :tracks="queueTracks"
-            :current="current"
-            :summary="inGuessQueue ? '私人FM' : '共 ' + playingList.length + ' 首'"
-            compact
-            @play="onQueueSongPlay"
-            @menu="openQueueCtxMenu"
-          >
-            <template #actions>
-              <button v-if="playingList.length && !inGuessQueue" type="button" class="lx-text-btn" @click="clearQueue">清空队列</button>
-            </template>
-          </SongList>
-          <template v-else>
-            <div class="temp-toolbar">
-              <span>共 0 首</span>
-            </div>
-            <p class="queue-empty">队列为空</p>
-          </template>
-        </div>
-        <p v-if="inGuessQueue" class="queue-fm-hint">私人FM实时推荐歌曲，只显示当前播放。</p>
-        <p v-if="queueDragOut" class="queue-delete-hint">松开删除</p>
-      </div>
-    </Transition>
 
     <div v-if="lyricFull && displayTrack" class="lyric-stage" data-tauri-drag-region>
       <div class="lyric-stage-top">
@@ -1976,6 +1799,14 @@ onMounted(async () => {
     </Transition>
 
     <p v-if="error" class="error-toast" @click="error = ''">{{ displayError }}</p>
+    <svg
+      v-if="queuedMark"
+      :key="queuedMark.id"
+      class="icon queued-mark"
+      :style="{ left: `${queuedMark.x}px`, top: `${queuedMark.y}px` }"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    ><use href="#icon-next-line" /></svg>
 
     <dialog ref="syncDialogRef" class="lx-modal online-modal sync-modal" @close="syncModalOpen = false" @click="onDialogClick">
         <h2>云同步设置</h2>
@@ -2017,16 +1848,6 @@ onMounted(async () => {
         :disabled="downloadStateOf(ctxMenu.track) !== 'idle'"
         @click="ctxDownload"
       >{{ downloadStateOf(ctxMenu.track) === 'done' ? '已下载' : downloadStateOf(ctxMenu.track) === 'busy' ? '下载中…' : '下载' }}</button>
-    </div>
-
-    <div
-      v-if="queueCtx"
-      ref="queueCtxEl"
-      class="ctx-menu"
-      :style="{ left: `${queueCtx.x}px`, top: `${queueCtx.y}px` }"
-      @contextmenu.prevent
-    >
-      <button type="button" @click="ctxRemoveFromQueue">从队列移除</button>
     </div>
 
     <audio ref="audio" @timeupdate="onTimeUpdate" @loadedmetadata="onLoadedMetadata" @play="isPlaying = true" @pause="isPlaying = false" @ended="onEnded" @error="onAudioError" />

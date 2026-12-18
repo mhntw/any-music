@@ -15,7 +15,6 @@
 | @tauri-apps/plugin-dialog | MIT OR Apache-2.0 |
 | @tauri-apps/cli | Apache-2.0 OR MIT |
 | pinyin-pro | MIT |
-| sortablejs | MIT |
 
 ## Rust 依赖（直接依赖）
 

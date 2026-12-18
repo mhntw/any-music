@@ -16,7 +16,6 @@ const props = defineProps({
   playing: { type: Boolean, default: false },
   favorite: { type: Boolean, default: false },
   commentOpen: { type: Boolean, default: false },
-  queueOpen: { type: Boolean, default: false },
   mode: { type: Object, required: true },
   volume: { type: Number, default: 1 },
   muted: { type: Boolean, default: false },
@@ -32,7 +31,6 @@ const emit = defineEmits([
   'toggle-favorite',
   'toggle-comments',
   'cycle-mode',
-  'toggle-queue',
   'toggle-mute',
   'toggle-lyric',
   'cover-error',
@@ -125,16 +123,6 @@ watch(
         </button>
         <button type="button" class="bar-btn" :aria-label="`播放模式：${mode.label}`" :data-tip="mode.label" @click.stop="emit('cycle-mode')">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="mode.icon" /></svg>
-        </button>
-        <button
-          type="button"
-          class="bar-btn"
-          :class="{ active: queueOpen }"
-          aria-label="播放队列"
-          data-tip="播放队列"
-          @click.stop="emit('toggle-queue')"
-        >
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-queue" /></svg>
         </button>
         <div class="volume">
           <button

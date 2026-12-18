@@ -12,8 +12,6 @@ defineProps({
   // 统计文字（如「共 12 首」）。传入或提供 actions 插槽时，表头上方渲染工具条，
   // 让「统计 + 表头 + 行」成为列表的固定结构，调用方不需要自己拼
   summary: { type: String, default: '' },
-  // 窄栏使用：隐藏专辑与时长列（播放队列面板）
-  compact: { type: Boolean, default: false },
 })
 const emit = defineEmits(['play', 'menu', 'singer'])
 
@@ -44,8 +42,8 @@ function onRowDblClick(track, index) {
     <span class="col-index">#</span>
     <span class="col-name">歌曲名</span>
     <span class="col-singer">歌手</span>
-    <span v-if="!compact" class="col-album">专辑</span>
-    <span v-if="!compact" class="col-time">时长</span>
+    <span class="col-album">专辑</span>
+    <span class="col-time">时长</span>
   </div>
   <ul class="results">
     <li
@@ -71,8 +69,8 @@ function onRowDblClick(track, index) {
         @dblclick.stop.prevent
       >{{ track.singer }}</span>
       <span v-else class="col-singer">{{ track.singer || '-' }}</span>
-      <span v-if="!compact" class="col-album">{{ track.albumName || '-' }}</span>
-      <span v-if="!compact" class="col-time">{{ track.interval || '--:--' }}</span>
+      <span class="col-album">{{ track.albumName || '-' }}</span>
+      <span class="col-time">{{ track.interval || '--:--' }}</span>
     </li>
   </ul>
 </template>

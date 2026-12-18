@@ -21,10 +21,6 @@ import {
   nextQueueIndex,
   nextSequentialIndex,
   normalizeStoredTrack,
-  removeQueueItem,
-  nextIndexAfterRemove,
-  moveQueueItem,
-  moveIndexAfterReorder,
   locateOrInsertTrack,
   serializeQueue,
   parseStoredQueue,
@@ -226,58 +222,6 @@ test('normalizeStoredTrack 只接受带 id 的对象', () => {
   assert.equal(normalizeStoredTrack('a'), null)
   assert.equal(normalizeStoredTrack(null), null)
   assert.equal(normalizeStoredTrack([]), null)
-})
-
-test('removeQueueItem 返回新数组且不修改原数组', () => {
-  const source = ['a', 'b', 'c']
-  assert.deepEqual(removeQueueItem(source, 1), ['a', 'c'])
-  assert.deepEqual(source, ['a', 'b', 'c'])
-  assert.deepEqual(removeQueueItem(source, 0), ['b', 'c'])
-  assert.deepEqual(removeQueueItem(source, 2), ['a', 'b'])
-  // 非法输入做浅拷贝，不抛错
-  assert.deepEqual(removeQueueItem(source, 9), ['a', 'b', 'c'])
-  assert.deepEqual(removeQueueItem(source, -1), ['a', 'b', 'c'])
-  assert.deepEqual(removeQueueItem(null, 0), [])
-  assert.deepEqual(removeQueueItem(source, 1.5), ['a', 'b', 'c'])
-})
-
-test('nextIndexAfterRemove 移除前后项与当前项的下标修正', () => {
-  // 移除当前曲前的项：下标整体前移
-  assert.equal(nextIndexAfterRemove(2, 0, 3), 1)
-  // 移除当前曲后的项：下标不变
-  assert.equal(nextIndexAfterRemove(1, 2, 3), 1)
-  // 移除当前曲：播同下标的下一首
-  assert.equal(nextIndexAfterRemove(1, 1, 3), 1)
-  // 移除末项（当前曲）：回到上一首
-  assert.equal(nextIndexAfterRemove(2, 2, 2), 1)
-  // 队列清空 / 无当前曲
-  assert.equal(nextIndexAfterRemove(0, 0, 0), -1)
-  assert.equal(nextIndexAfterRemove(-1, 0, 2), -1)
-})
-
-test('moveQueueItem 上移下移并处理边界', () => {
-  const source = ['a', 'b', 'c', 'd']
-  assert.deepEqual(moveQueueItem(source, 1, 0), ['b', 'a', 'c', 'd'])
-  assert.deepEqual(moveQueueItem(source, 1, 3), ['a', 'c', 'd', 'b'])
-  assert.deepEqual(source, ['a', 'b', 'c', 'd'])
-  // 越界或原地移动只返回副本
-  assert.deepEqual(moveQueueItem(source, 0, -1), ['a', 'b', 'c', 'd'])
-  assert.deepEqual(moveQueueItem(source, 0, 9), ['a', 'b', 'c', 'd'])
-  assert.deepEqual(moveQueueItem(source, 2, 2), ['a', 'b', 'c', 'd'])
-  assert.deepEqual(moveQueueItem(null, 0, 1), [])
-})
-
-test('moveIndexAfterReorder 排序后仍指向同一首歌', () => {
-  // 当前曲被移动
-  assert.equal(moveIndexAfterReorder(2, 2, 0), 0)
-  assert.equal(moveIndexAfterReorder(0, 0, 3), 3)
-  // 其他歌曲越过当前曲
-  assert.equal(moveIndexAfterReorder(2, 0, 3), 1)
-  assert.equal(moveIndexAfterReorder(0, 2, 0), 1)
-  assert.equal(moveIndexAfterReorder(1, 3, 1), 2)
-  // 没有当前曲、原地移动
-  assert.equal(moveIndexAfterReorder(-1, 0, 2), -1)
-  assert.equal(moveIndexAfterReorder(1, 1, 1), 1)
 })
 
 test('locateOrInsertTrack 单曲播放插到当前曲之后', () => {

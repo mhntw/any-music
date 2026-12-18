@@ -289,54 +289,6 @@ export function normalizeStoredTrack(value) {
   return value
 }
 
-// 移除队列中的某一项，返回新数组；非法下标只做浅拷贝，保证调用方拿到的不是原数组
-export function removeQueueItem(list, index) {
-  const copy = Array.isArray(list) ? list.slice() : []
-  if (!Number.isInteger(index) || index < 0 || index >= copy.length) return copy
-  copy.splice(index, 1)
-  return copy
-}
-
-// 移除某一项后重新定位当前曲：
-// 移除当前曲时优先播同下标的下一首，已无下一首则回到末尾上一首
-export function nextIndexAfterRemove(currentIndex, removedIndex, newLength) {
-  if (!Number.isInteger(newLength) || newLength <= 0) return -1
-  if (currentIndex < 0) return -1
-  if (removedIndex < currentIndex) return currentIndex - 1
-  if (removedIndex > currentIndex) return currentIndex
-  return Math.min(currentIndex, newLength - 1)
-}
-
-// 队列排序：把 from 位置的歌曲移动到 to 位置，返回新数组
-export function moveQueueItem(list, from, to) {
-  const copy = Array.isArray(list) ? list.slice() : []
-  if (
-    !Number.isInteger(from) ||
-    !Number.isInteger(to) ||
-    from < 0 ||
-    to < 0 ||
-    from >= copy.length ||
-    to >= copy.length ||
-    from === to
-  ) {
-    return copy
-  }
-  const [item] = copy.splice(from, 1)
-  copy.splice(to, 0, item)
-  return copy
-}
-
-// 排序后同步当前播放下标，保证当前曲目本身不变
-export function moveIndexAfterReorder(currentIndex, from, to) {
-  if (currentIndex < 0) return -1
-  if (from === to) return currentIndex
-  if (currentIndex === from) return to
-  let index = currentIndex
-  if (from < currentIndex) index -= 1
-  if (to <= index) index += 1
-  return index
-}
-
 // 单曲播放：队列里已有则直接返回其下标，否则插到当前曲之后，不替换整个队列
 export function locateOrInsertTrack(list, track, currentIndex) {
   const items = Array.isArray(list) ? list : []

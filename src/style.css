@@ -291,7 +291,8 @@ button, input { font: inherit; }
 /* 列表页整体不滚动：工具条和表头固定，只有下面的列表滚动 */
 .my-list-main {
   flex: 1; min-width: 0; min-height: 0;
-  padding: 16px 22px;
+  /* 与 .content 同一套内边距：宽屏居中 1100px，窄屏 22px，保证各页列的绝对位置一致 */
+  padding: 16px max(22px, calc((100% - 1100px) / 2));
   display: flex; flex-direction: column;
   overflow: hidden;
 }
@@ -302,6 +303,9 @@ button, input { font: inherit; }
   flex: none;
   display: flex; align-items: center; justify-content: space-between;
   padding: 2px 0 10px; font-size: var(--fs-12); color: var(--font-label);
+  /* 固定最小高度：队列面板里只有文字按钮，比列表页的 .lx-btn 矮，
+     不锁定高度会让表头与行整体上移 */
+  min-height: 40px;
 }
 .temp-actions { display: flex; gap: 8px; }
 /* 清空是破坏性操作：用文字按钮并和播放全部拉开距离 */
@@ -312,7 +316,8 @@ button, input { font: inherit; }
 /* 本地列表：搜索与排序并入顶部工具栏，窄窗口允许换行 */
 .local-toolbar { justify-content: flex-start; flex-wrap: wrap; gap: 8px 12px; padding-bottom: 10px; }
 .local-tools { display: flex; align-items: center; gap: 8px; flex: 0 1 360px; min-width: 0; }
-.local-tools .lx-input { height: 34px; padding-top: 0; padding-bottom: 0; }
+/* 与其他页面工具栏的按钮同高，保证本地页打开队列时首行仍与列表对齐 */
+.local-tools .lx-input { height: 26px; padding: 0 8px; }
 .local-search { flex: 1 1 auto; width: auto; min-width: 120px; }
 .local-sort { flex: 0 0 104px; width: 104px; padding-right: 4px; }
 .local-count { flex: none; white-space: nowrap; }
@@ -437,6 +442,8 @@ button, input { font: inherit; }
 .list-row {
   display: flex; align-items: center;
   padding: 8px 10px 8px 13px; border-radius: 4px;
+  /* 固定行内文字行高：列表与队列共享同一值，两边行高才会完全一致 */
+  line-height: 18px;
   transition: background .15s;
   /* 双击播放，避免双击选中文字 */
   user-select: none; -webkit-user-select: none;
@@ -457,7 +464,8 @@ button, input { font: inherit; }
 .result-head {
   flex: none;
   display: flex; align-items: center; gap: 12px;
-  padding: 6px 10px 6px 13px;
+  /* 与播放队列头部固定为同一高度，两栏首行才能严格对齐 */
+  height: 28px; padding: 0 10px 0 13px;
   border-bottom: 1px solid var(--separator);
   background: rgb(var(--bg-rgb, 26, 28, 34));
   color: var(--font-label); font-size: var(--fs-11);
@@ -824,56 +832,35 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
 
 /* 播放队列：从右侧滑出的全高抽屉 */
 .queue-panel {
-  position: fixed; top: 80px; right: 0; bottom: 70px; z-index: 50;
+  /* 默认宽度；打开时按专辑列左边界覆盖，盖住专辑与时长两列 */
+  position: fixed; top: 64px; right: 0; bottom: 70px; z-index: 50;
   width: min(280px, calc(100vw - 56px));
+  /* 上边距与内容区一致，表头从这里开始，首行才能与主列表对齐 */
+  padding-top: 16px;
   display: flex; flex-direction: column;
-  background: rgba(var(--bg-rgb, 26, 28, 34), .8);
-  border-left: 1px solid var(--separator);
+  background: rgba(var(--bg-rgb, 26, 28, 34), .96);
   -webkit-backdrop-filter: blur(20px) saturate(140%);
   backdrop-filter: blur(20px) saturate(140%);
   box-shadow: -12px 0 32px var(--shadow);
   overflow: hidden;
 }
 /* macOS 顶栏给红绿灯留了 72px，面板跟着下移，否则会盖住顶栏 */
-[data-os="macos"] .queue-panel { top: 88px; }
+[data-os="macos"] .queue-panel { top: 72px; }
 .queue-drawer-enter-active,
 .queue-drawer-leave-active { transition: transform .2s ease, opacity .2s ease; }
 .queue-drawer-enter-from,
 .queue-drawer-leave-to { transform: translateX(100%); opacity: 0; }
-.queue-head {
-  flex: none; display: flex; align-items: center; justify-content: space-between;
-  height: var(--queue-head-h, 28px); padding: 0 10px 0 13px;
-  border-bottom: 1px solid var(--border-soft);
-  font-size: var(--fs-11); color: var(--font-label);
-}
-.queue-head-actions { display: flex; align-items: center; gap: 4px; }
-.queue-close {
-  width: 24px; height: 24px; padding: 0; border: none; border-radius: 4px;
-  background: none; color: var(--font-label); font-size: var(--fs-16); line-height: 1; cursor: pointer;
-}
-.queue-close:hover { background: var(--bg-hover); color: var(--font); }
-.queue-list { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0; overflow-y: auto; user-select: none; -webkit-user-select: none; }
-.queue-item {
-  gap: 8px;
-  min-height: var(--queue-row-h, 0);
-  color: var(--font); cursor: grab;
-  -webkit-user-drag: none;
-}
-.queue-item.active { color: var(--primary); }
-.queue-item.queue-sort-chosen { cursor: grabbing; }
-.queue-item.queue-sort-ghost { opacity: .35; }
-/* 私人FM 队列只展示当前曲，不可拖拽，下面紧跟一句说明 */
-.queue-list-fm { flex: none; }
-.queue-list-fm .queue-item { cursor: default; }
+/* 队列内容区复用 SongList：表头与行都保持主列表的原始结构 */
+.queue-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.queue-body .results { flex: 1; min-height: 0; overflow-y: auto; }
+/* 队列行可拖拽，拖出面板即删除 */
+.queue-body .track { cursor: grab; -webkit-user-drag: none; }
+.queue-panel-fm .track { cursor: default; }
+.queue-sort-chosen { cursor: grabbing; }
+.queue-sort-ghost { opacity: .35; }
 .queue-fm-hint {
-  margin: 0; padding: 2px 13px 12px;
+  flex: none; margin: 0; padding: 2px 13px 12px;
   font-size: var(--fs-12); line-height: 1.7; color: var(--font-label);
-}
-.queue-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-12); }
-.queue-singer {
-  flex: none; max-width: 96px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: var(--fs-11); color: var(--font-label);
 }
 .queue-empty {
   flex: 1; display: flex; align-items: center; justify-content: center;

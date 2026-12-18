@@ -150,7 +150,11 @@ const queueOpen = ref(false)
 // 窄屏（移动端）下侧栏收成抽屉，由顶栏按钮开关
 const navOpen = ref(false)
 // 队列抽屉按需渲染，拖拽实例在打开后才挂载
-const queueListEl = ref(null)
+const queueBodyEl = ref(null)
+// 队列面板复用 SongList，真正可拖拽的是它内部的 .results
+function queueResultsEl() {
+  return queueBodyEl.value?.querySelector('.results') || null
+}
 const queueDragOut = ref(false)
 let queueSortable = null
 let queueDragEndAt = 0
@@ -661,7 +665,7 @@ onMounted(() => {
   window.addEventListener('contextmenu', onAppContextMenu)
   window.addEventListener('click', closeCtxMenu)
   window.addEventListener('resize', closeCtxMenu)
-  window.addEventListener('resize', updateQueuePanelLayout)
+  window.addEventListener('resize', updateQueuePanelWidth)
   window.addEventListener('blur', closeCtxMenu)
   window.addEventListener('scroll', closeCtxMenu, true)
   window.addEventListener('unhandledrejection', onUnhandledRejection)
@@ -1156,7 +1160,7 @@ function closeCtxMenu() {
   ctxMenu.value = null
   queueCtx.value = null
 }
-function openQueueCtxMenu(event, index) {
+function openQueueCtxMenu(event, _track, index) {
   event.preventDefault()
   event.stopPropagation()
   queueCtx.value = { x: event.clientX, y: event.clientY, index }
@@ -1204,7 +1208,7 @@ watch(listTab, () => nextTick(() => myListMain.value?.scrollTo({ top: 0 })))
 function onQueueDragMove(event) {
   const point = event.touches?.[0] || event
   if (!Number.isFinite(point?.clientX)) return
-  const rect = queueListEl.value?.getBoundingClientRect()
+  const rect = queueResultsEl()?.getBoundingClientRect()
   if (!rect) return
   const margin = 12
   queueDragOut.value =
@@ -1224,37 +1228,29 @@ let queueSortableToken = 0
 // 私人FM 没有可管理的队列：只展示当前播放的歌曲，后续由算法实时补充
 const queueHasList = computed(() => playingList.value.length > 0 && !inGuessQueue.value)
 
-// 面板左边缘贴专辑列左边界，整列被盖住，不会露出半截专辑名。
-// top 与头部高度直接量列表表头：列宽是百分比，只有实测才能保证两栏逐行对齐
-const queuePanelStyle = ref({})
-// 收藏页的列表不在 .content 下，页面上也可能同时存在多个隐藏列表，
-// 所以不限定容器，只量当前可见的那一个
-function firstVisible(selector) {
-  return [...document.querySelectorAll(selector)].find(el => el.getClientRects().length > 0) || null
-}
-function updateQueuePanelLayout() {
-  const style = {}
-  const head = firstVisible('.result-head')
-  if (head) {
-    const rect = head.getBoundingClientRect()
-    style.top = `${Math.round(rect.top)}px`
-    style['--queue-head-h'] = `${rect.height}px`
-  }
-  const row = firstVisible('.results .track')
-  if (row) style['--queue-row-h'] = `${row.getBoundingClientRect().height}px`
-  const album = firstVisible('.col-album')
-  const albumRect = album?.getBoundingClientRect()
-  if (albumRect && albumRect.width > 0 && albumRect.left > 0) {
-    const width = Math.round(window.innerWidth - albumRect.left)
-    const max = Math.round(window.innerWidth - 56)
-    style.width = `${Math.min(Math.max(width, 240), max)}px`
-  }
-  queuePanelStyle.value = style
+// 面板宽度贴专辑列左边界：盖住专辑与时长列，序号/歌名/歌手仍露在左侧。
+// 队列里的列表用 compact 隐藏这两列，所以这里只会量到主列表的那一份
+const queuePanelWidth = ref('')
+function updateQueuePanelWidth() {
+  const album = [...document.querySelectorAll('.col-album')].find(el => el.getClientRects().length > 0)
+  const rect = album?.getBoundingClientRect()
+  if (!rect || rect.width <= 0 || rect.left <= 0) return
+  const width = Math.round(window.innerWidth - rect.left)
+  queuePanelWidth.value = `${Math.min(Math.max(width, 240), window.innerWidth - 56)}px`
 }
 
 watch(queueOpen, open => {
-  if (open) updateQueuePanelLayout()
+  if (open) updateQueuePanelWidth()
 })
+
+// 队列直接复用主列表的 SongList，列宽、行高、字号与搜索结果完全一致
+const queueTracks = computed(() => {
+  if (inGuessQueue.value) return current.value ? [current.value] : []
+  return playingList.value
+})
+function onQueueSongPlay(_track, index) {
+  onQueueItemClick(index)
+}
 
 watch([queueOpen, queueHasList], async ([open, hasList]) => {
   const token = ++queueSortableToken
@@ -1265,10 +1261,11 @@ watch([queueOpen, queueHasList], async ([open, hasList]) => {
   if (!open || !hasList) return
   await nextTick()
   // 打开后立刻关闭，或期间又开关过一次时，放弃这次挂载
-  if (token !== queueSortableToken || !queueOpen.value || !queueListEl.value) return
+  const list = queueResultsEl()
+  if (token !== queueSortableToken || !queueOpen.value || !list) return
   // 长队列打开时直接定位到正在播放的那首，不用自己往下找
-  queueListEl.value.querySelector('.queue-item.active')?.scrollIntoView({ block: 'center' })
-  queueSortable = Sortable.create(queueListEl.value, {
+  list.querySelector('.track.active')?.scrollIntoView({ block: 'center' })
+  queueSortable = Sortable.create(list, {
     animation: 150,
     forceFallback: true,
     fallbackOnBody: true,
@@ -1381,7 +1378,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('contextmenu', onAppContextMenu)
   window.removeEventListener('click', closeCtxMenu)
   window.removeEventListener('resize', closeCtxMenu)
-  window.removeEventListener('resize', updateQueuePanelLayout)
+  window.removeEventListener('resize', updateQueuePanelWidth)
   window.removeEventListener('blur', closeCtxMenu)
   window.removeEventListener('scroll', closeCtxMenu, true)
   window.removeEventListener('unhandledrejection', onUnhandledRejection)
@@ -1625,21 +1622,20 @@ onMounted(async () => {
             <p>换个关键词试试，或检查音源是否可用。</p>
           </div>
           <div v-else class="song-list">
-            <div class="temp-toolbar">
-              <span>共 {{ tracks.length }} 首<span v-if="platformLabel" class="search-source">· 结果来自 {{ platformLabel }}</span></span>
-              <div class="temp-actions">
-                <button type="button" class="lx-btn" @click="play(0, tracks)">播放全部</button>
-              </div>
-            </div>
             <SongList
               :tracks="tracks"
               :current="current"
+              :summary="'共 ' + tracks.length + ' 首' + (platformLabel ? ' · 结果来自 ' + platformLabel : '')"
               show-source-tag
               singer-link
               @play="playTrack"
               @menu="openCtxMenu"
               @singer="searchSinger"
-            />
+            >
+              <template #actions>
+                <button type="button" class="lx-btn" @click="play(0, tracks)">播放全部</button>
+              </template>
+            </SongList>
             <div class="search-pager">
               <div class="pager-actions">
                 <button type="button" class="lx-text-btn" :disabled="searchPage === 0 || loadingMore" @click="gotoPage(searchPage - 1)">上一页</button>
@@ -1654,13 +1650,6 @@ onMounted(async () => {
           <div class="my-lists-page">
             <section ref="myListMain" class="my-list-main">
               <template v-if="listTab === 'temp'">
-                <div v-if="tempList.length" class="temp-toolbar">
-                  <span>共 {{ tempList.length }} 首</span>
-                  <div class="temp-actions">
-                    <button type="button" class="lx-btn" @click="play(0, tempList)">播放全部</button>
-                    <button type="button" class="lx-text-btn temp-clear" @click="clearTempList">清空记录</button>
-                  </div>
-                </div>
                 <div v-if="!tempList.length" class="empty">
                   <div class="empty-icon">♪</div>
                   <h2>暂无播放记录</h2>
@@ -1670,21 +1659,21 @@ onMounted(async () => {
                   <SongList
                     :tracks="tempList"
                     :current="current"
+                    :summary="'共 ' + tempList.length + ' 首'"
                     singer-link
                     @play="playTrack"
                     @menu="openCtxMenu"
                     @singer="searchSinger"
-                  />
+                  >
+                    <template #actions>
+                      <button type="button" class="lx-btn" @click="play(0, tempList)">播放全部</button>
+                      <button type="button" class="lx-text-btn temp-clear" @click="clearTempList">清空记录</button>
+                    </template>
+                  </SongList>
                 </div>
               </template>
 
               <template v-else-if="listTab === 'love'">
-                <div v-if="favorites.length" class="temp-toolbar">
-                  <span>共 {{ favorites.length }} 首</span>
-                  <div class="temp-actions">
-                    <button type="button" class="lx-btn" @click="play(0, favorites)">播放全部</button>
-                  </div>
-                </div>
                 <div v-if="!favorites.length" class="empty">
                   <div class="empty-icon">♡</div>
                   <h2>暂无喜欢的歌曲</h2>
@@ -1694,11 +1683,16 @@ onMounted(async () => {
                   <SongList
                     :tracks="favorites"
                     :current="current"
+                    :summary="'共 ' + favorites.length + ' 首'"
                     singer-link
                     @play="playTrack"
                     @menu="openCtxMenu"
                     @singer="searchSinger"
-                  />
+                  >
+                    <template #actions>
+                      <button type="button" class="lx-btn" @click="play(0, favorites)">播放全部</button>
+                    </template>
+                  </SongList>
                 </div>
               </template>
 
@@ -1861,37 +1855,29 @@ onMounted(async () => {
     />
 
     <Transition name="queue-drawer">
-      <div v-if="queueOpen" class="queue-panel" :style="queuePanelStyle" @click.stop="closeCtxMenu">
-        <div class="queue-head">
-          <span>{{ inGuessQueue ? '私人FM' : '播放队列 · ' + playingList.length + ' 首' }}</span>
-          <div class="queue-head-actions">
-            <button v-if="playingList.length && !inGuessQueue" type="button" class="lx-text-btn" @click="clearQueue">清空队列</button>
-            <button type="button" class="queue-close" aria-label="收起播放队列" @click="queueOpen = false">×</button>
-          </div>
-        </div>
-        <template v-if="inGuessQueue">
-          <ul class="queue-list queue-list-fm">
-            <li v-if="current" class="queue-item list-row active">
-              <span class="queue-name">{{ current.name }}</span>
-              <span class="queue-singer">{{ current.singer }}</span>
-            </li>
-          </ul>
-          <p class="queue-fm-hint">私人FM实时推荐歌曲，只显示当前播放。</p>
-        </template>
-        <ul v-else-if="playingList.length" ref="queueListEl" class="queue-list">
-          <li
-            v-for="(track, index) in playingList"
-            :key="`${track.source || 'kw'}:${track.id}`"
-            class="queue-item list-row"
-            :class="{ active: index === currentIndex }"
-            @dblclick="onQueueItemClick(index)"
-            @contextmenu.prevent.stop="openQueueCtxMenu($event, index)"
+      <div v-if="queueOpen" class="queue-panel" :class="{ 'queue-panel-fm': inGuessQueue }" :style="queuePanelWidth ? { width: queuePanelWidth } : null" @click.stop="closeCtxMenu">
+        <div ref="queueBodyEl" class="queue-body">
+          <SongList
+            v-if="queueTracks.length"
+            :tracks="queueTracks"
+            :current="current"
+            :summary="inGuessQueue ? '私人FM' : '共 ' + playingList.length + ' 首'"
+            compact
+            @play="onQueueSongPlay"
+            @menu="openQueueCtxMenu"
           >
-            <span class="queue-name">{{ track.name }}</span>
-            <span class="queue-singer">{{ track.singer }}</span>
-          </li>
-        </ul>
-        <p v-else class="queue-empty">队列为空</p>
+            <template #actions>
+              <button v-if="playingList.length && !inGuessQueue" type="button" class="lx-text-btn" @click="clearQueue">清空队列</button>
+            </template>
+          </SongList>
+          <template v-else>
+            <div class="temp-toolbar">
+              <span>共 0 首</span>
+            </div>
+            <p class="queue-empty">队列为空</p>
+          </template>
+        </div>
+        <p v-if="inGuessQueue" class="queue-fm-hint">私人FM实时推荐歌曲，只显示当前播放。</p>
         <p v-if="queueDragOut" class="queue-delete-hint">松开删除</p>
       </div>
     </Transition>

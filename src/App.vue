@@ -861,7 +861,7 @@ const {
   currentIndex,
 })
 
-// 队列增删/排序会生成新数组；原队列是私人FM时把标记换到新数组上
+// 播放列表换成新数组时（起播、下一首播放等），把私人FM 标记同步到新数组上
 watch(playingList, next => {
   if (guessQueue.value) setGuessQueue(next)
 })
@@ -1284,7 +1284,7 @@ onMounted(async () => {
 
 <template>
   <div class="app" :class="{ 'nav-open': navOpen, 'is-android': IS_ANDROID }" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="closeComments()">
-    <!-- 侧栏 / 播放条图标 sprite；音量、播放模式、队列取自 Lucide（ISC 许可，lucide.dev） -->
+    <!-- 侧栏 / 播放条图标 sprite；音量、播放模式取自 Lucide（ISC 许可，lucide.dev） -->
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
       <defs>
         <g id="icon-home" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">

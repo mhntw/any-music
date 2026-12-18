@@ -84,7 +84,6 @@ export function usePlayer(options = {}) {
   const {
     saveQueue,
     restoreQueue,
-    clearPendingRestore,
     keepRestoreFor,
     pendingRestore,
     applyRestoreTime,
@@ -203,22 +202,6 @@ export function usePlayer(options = {}) {
     lastTrack.value = { ...track }
     saveJson(lastTrackKey, track)
   }
-
-
-  // 停止并卸载音频，用于清空队列或移除当前曲
-  function resetAudio() {
-    playSeq++
-    resolvingTrack.value = null
-    if (audio.value) {
-      audio.value.pause()
-      audio.value.removeAttribute('src')
-      audio.value.load()
-    }
-    currentTime.value = 0
-    duration.value = 0
-    clearPendingRestore()
-  }
-
 
   // 解析结果可用性探测：坏直链不进缓存，自动降级到下一个源
   const PROBE_FAIL_TTL = 5 * 60 * 1000
@@ -795,7 +778,7 @@ export function usePlayer(options = {}) {
   // 音频元素加载失败时（例如直链 403）同样重解析一次
   async function onAudioError() {
     const track = current.value
-    // 清空队列/移除当前曲时会卸载 src，此时不应触发重新解析
+    // 还没有播放过任何歌曲（没有 src）时不触发重新解析
     if (!track || !audio.value?.getAttribute('src')) return
     void invoke('debug_log', {
       text: `PLAY error ${track.name} code=${audio.value?.error?.code ?? 0}`,

@@ -601,17 +601,104 @@ mod tests {
         let r = u8::from_str_radix(&hex[1..3], 16).unwrap();
         let g = u8::from_str_radix(&hex[3..5], 16).unwrap();
         assert!(r > g);
-        assert!(r <= 96);
+        // 等比压暗后红色通道仍应在暗部区间（约 120）
+        assert!(r <= 140);
+    }
+
+    // 四周偏暗的画框不应压过画面中心的主体色
+    #[test]
+    fn cover_color_weights_center() {
+        let mut image = image::RgbaImage::from_pixel(32, 32, image::Rgba([0, 0, 60, 255]));
+        for y in 6..26 {
+            for x in 6..26 {
+                image.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut buffer, image::ImageFormat::Png)
+            .unwrap();
+        let hex = cover_color_from_bytes(buffer.get_ref()).unwrap();
+        let r = u8::from_str_radix(&hex[1..3], 16).unwrap();
+        let b = u8::from_str_radix(&hex[5..7], 16).unwrap();
+        assert!(r > b, "中心红色应胜过边缘蓝色，实际为 {hex}");
+    }
+
+    // 白底封面上的小面积主体色才是这张封面的"颜色"，不该被白底冲成灰
+    #[test]
+    fn cover_color_prefers_chromatic_subject() {
+        let mut image = image::RgbaImage::from_pixel(32, 32, image::Rgba([245, 245, 245, 255]));
+        for y in 11..21 {
+            for x in 11..21 {
+                image.put_pixel(x, y, image::Rgba([230, 120, 40, 255]));
+            }
+        }
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut buffer, image::ImageFormat::Png)
+            .unwrap();
+        let hex = cover_color_from_bytes(buffer.get_ref()).unwrap();
+        let r = u8::from_str_radix(&hex[1..3], 16).unwrap();
+        let b = u8::from_str_radix(&hex[5..7], 16).unwrap();
+        assert!(r > b, "应取到暖色主体而不是白底灰，实际为 {hex}");
+    }
+
+    // 黑白封面里的一点偏色不应被放大成主题色
+    #[test]
+    fn cover_color_keeps_monochrome_neutral() {
+        let mut image = image::RgbaImage::from_pixel(32, 32, image::Rgba([90, 92, 94, 255]));
+        for y in 0..6 {
+            for x in 0..32 {
+                image.put_pixel(x, y, image::Rgba([10, 12, 14, 255]));
+            }
+        }
+        image.put_pixel(16, 16, image::Rgba([200, 40, 30, 255]));
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut buffer, image::ImageFormat::Png)
+            .unwrap();
+        let hex = cover_color_from_bytes(buffer.get_ref()).unwrap();
+        let channel = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).unwrap();
+        let spread = channel(1..3).max(channel(3..5)).max(channel(5..7))
+            - channel(1..3).min(channel(3..5)).min(channel(5..7));
+        assert!(spread <= 10, "黑白封面应保持中性，实际为 {hex}");
+    }
+
+    #[test]
+    fn cover_hex_avoids_brand_hue() {
+        let hex = cover_hex(109, 88, 240).unwrap();
+        let channel = |range: std::ops::Range<usize>| {
+            u8::from_str_radix(&hex[range], 16).unwrap() as f64 / 255.0
+        };
+        let (r, g, b) = (channel(1..3), channel(3..5), channel(5..7));
+        let max = r.max(g).max(b);
+        let delta = max - r.min(g).min(b);
+        let hue = if delta == 0.0 {
+            0.0
+        } else if max == r {
+            ((g - b) / delta).rem_euclid(6.0)
+        } else if max == g {
+            (b - r) / delta + 2.0
+        } else {
+            (r - g) / delta + 4.0
+        } / 6.0;
+        // 输出色相已被推离品牌紫（约 0.69）
+        assert!((hue - 0.69).abs() >= 0.05, "色相 {hue} 仍贴近品牌紫");
     }
 
     #[test]
     fn cover_hex_limits_brightness() {
-        let dark = cover_hex(20, 30, 40);
+        let dark = cover_hex(20, 30, 40).unwrap();
         assert_eq!(dark.len(), 7);
-        let bright = cover_hex(255, 128, 0);
+        let bright = cover_hex(255, 128, 0).unwrap();
         assert_eq!(bright.len(), 7);
-        let max = u8::from_str_radix(&bright[1..3], 16).unwrap();
-        assert!(max <= 96);
+        // 无论封面多亮，输出都压到统一的暗部亮度
+        let channel =
+            |hex: &str, range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).unwrap();
+        let max = channel(&bright, 1..3)
+            .max(channel(&bright, 3..5))
+            .max(channel(&bright, 5..7));
+        assert!(max <= 120);
     }
 
     #[test]

@@ -489,7 +489,6 @@ pub fn run() {
             lyric::get_kw_pic,
             lyric::get_kw_lyric,
             lyric::netease_lyric,
-            lyric::netease_comments,
             lyric::hot_search_words,
             webdav::webdav_test,
             webdav::webdav_upload,

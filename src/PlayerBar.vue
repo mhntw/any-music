@@ -15,7 +15,6 @@ const props = defineProps({
   resolving: { type: Boolean, default: false },
   playing: { type: Boolean, default: false },
   favorite: { type: Boolean, default: false },
-  commentOpen: { type: Boolean, default: false },
   mode: { type: Object, required: true },
   volume: { type: Number, default: 1 },
   muted: { type: Boolean, default: false },
@@ -29,7 +28,6 @@ const emit = defineEmits([
   'next',
   'toggle-play',
   'toggle-favorite',
-  'toggle-comments',
   'cycle-mode',
   'toggle-mute',
   'toggle-lyric',
@@ -110,16 +108,6 @@ watch(
         >
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="favorite ? '#icon-heart-solid' : '#icon-heart'" /></svg>
           <span v-if="burst" class="heart-burst" aria-hidden="true"></span>
-        </button>
-        <button
-          type="button"
-          class="bar-btn comment"
-          :class="{ active: commentOpen }"
-          aria-label="评论"
-          data-tip="评论"
-          @click.stop="emit('toggle-comments')"
-        >
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-comment" /></svg>
         </button>
         <button type="button" class="bar-btn" :aria-label="`播放模式：${mode.label}`" :data-tip="mode.label" @click.stop="emit('cycle-mode')">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use :href="mode.icon" /></svg>

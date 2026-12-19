@@ -12,7 +12,6 @@ import { useLibrary } from './useLibrary'
 import { useGuess } from './useGuess'
 import { useSearch } from './useSearch'
 import { useNowPlaying } from './useNowPlaying'
-import { useComments } from './useComments'
 import SongList from './SongList.vue'
 import SettingPage from './SettingPage.vue'
 import PlayerBar from './PlayerBar.vue'
@@ -32,7 +31,7 @@ if (navigator.userAgent.includes('Macintosh')) {
   document.documentElement.dataset.os = 'macos'
 }
 // Android 只有一个 WebView：音源脚本改在主 WebView 的 Worker 里运行。
-// 界面据此标记平台，隐藏侧栏、下载/评论/右键菜单等桌面专属入口；具体位置由 CSS 与各组件判断。
+// 界面据此标记平台，隐藏侧栏、下载/右键菜单等桌面专属入口；具体位置由 CSS 与各组件判断。
 if (IS_ANDROID) {
   document.documentElement.dataset.os = 'android'
 }
@@ -589,11 +588,6 @@ function onLyricEscape(event) {
     closeCtxMenu()
     return
   }
-  // 评论抽屉在最上层，优先关它；再按一次才收起全屏歌词
-  if (commentOpen.value) {
-    closeComments()
-    return
-  }
   // 设置页按 Esc 退回上一页；正在输入（如修改音源地址）时交给输入框自己处理
   if (activeNav.value === 'setting') {
     const target = event.target
@@ -924,31 +918,7 @@ const {
 // 父组件只传引用、不读取具体数值，播放时就不会因为 timeupdate 触发整页重渲染
 const playerTime = { currentTime, duration, progressPercent }
 
-// 全屏歌词页评论：打开时才请求，切歌自动关闭面板
-const {
-  open: commentOpen,
-  loading: commentLoading,
-  error: commentError,
-  total: commentTotal,
-  hot: commentHot,
-  latest: commentLatest,
-  more: commentMore,
-  openFor: openComments,
-  prefetch: prefetchComments,
-  close: closeComments,
-  loadMore: loadMoreComments,
-  reset: resetComments,
-} = useComments()
-
-function toggleComments() {
-  if (commentOpen.value) {
-    closeComments()
-    return
-  }
-  openComments(displayTrack.value)
-}
-
-// 播放条封面：进入或退出全屏歌词
+// 全屏歌词页：进入或退出
 function toggleLyricFull() {
   if (lyricFull.value) {
     lyricFull.value = false
@@ -957,30 +927,9 @@ function toggleLyricFull() {
   lyricFull.value = true
 }
 
-// 评论数展示：过万折算，避免长数字撑开标题
-function formatCount(value) {
-  const count = Number(value) || 0
-  if (count >= 100000000) return `${(count / 100000000).toFixed(1).replace(/\.0$/, '')}亿`
-  if (count >= 10000) return `${(count / 10000).toFixed(1).replace(/\.0$/, '')}万`
-  return String(count)
-}
-
-// 切歌时关闭评论面板并清空上一首的数据，避免评论数串到新歌上
-watch(() => displayTrack.value?.id, () => {
-  if (commentOpen.value) closeComments()
-  resetComments()
-})
-
-// 切换页面时收起评论抽屉，避免面板停留在其他页面上
+// 进设置页时补一次运行期音源报错，便于排查脚本问题
 watch(activeNav, (nav) => {
-  if (commentOpen.value) closeComments()
-  // 运行期音源报错不会主动弹提示，进设置页时补一次，便于排查脚本问题
   if (nav === 'setting') void refreshSourceError()
-})
-
-// 进入全屏歌词时预取评论数，供封面下方的入口展示
-watch([() => lyricFull.value, () => displayTrack.value?.id], ([full]) => {
-  if (full && displayTrack.value) prefetchComments(displayTrack.value)
 })
 
 // 点击歌手名按歌手搜索：多歌手取第一位，空名或“未知歌手”不处理
@@ -1212,10 +1161,6 @@ function handleAndroidBack() {
     syncModalOpen.value = false
     return true
   }
-  if (commentOpen.value) {
-    closeComments()
-    return true
-  }
   if (lyricFull.value) {
     lyricFull.value = false
     return true
@@ -1283,7 +1228,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="app" :class="{ 'nav-open': navOpen, 'is-android': IS_ANDROID }" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }" @click="closeComments()">
+  <div class="app" :class="{ 'nav-open': navOpen, 'is-android': IS_ANDROID }" :style="{ '--bg-color': bgColor, '--bg-rgb': bgRgb }">
     <!-- 侧栏 / 播放条图标 sprite；音量、播放模式取自 Lucide（ISC 许可，lucide.dev） -->
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
       <defs>
@@ -1381,9 +1326,6 @@ onMounted(async () => {
           <path d="M4 5h16" />
           <path d="M4 12h16" />
           <path d="M4 19h16" />
-        </g>
-        <g id="icon-comment" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" />
         </g>
       </defs>
     </svg>
@@ -1687,7 +1629,6 @@ onMounted(async () => {
       :resolving="Boolean(resolvingTrack)"
       :playing="isPlaying"
       :favorite="isFavorite(displayTrack)"
-      :comment-open="commentOpen"
       :mode="playModeInfo"
       :volume="settings.volume"
       :muted="settings.muted"
@@ -1698,7 +1639,6 @@ onMounted(async () => {
       @next="skip(1)"
       @toggle-play="togglePlay"
       @toggle-favorite="toggleFavorite(displayTrack)"
-      @toggle-comments="toggleComments(); closeCtxMenu()"
       @cycle-mode="cyclePlayMode(); closeCtxMenu()"
       @toggle-mute="toggleMute"
       @toggle-lyric="toggleLyricFull()"
@@ -1727,11 +1667,6 @@ onMounted(async () => {
         </div>
         <div class="lyric-stage-title">{{ displayTrack?.name }}</div>
         <div v-if="displayTrack?.singer" class="lyric-stage-artist">{{ displayTrack?.singer }}</div>
-        <button v-if="displayTrack && !IS_ANDROID" type="button" class="comment-entry" @click.stop="openComments(displayTrack)">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-comment" /></svg>
-          <span>评论</span>
-          <span v-if="commentTotal">{{ formatCount(commentTotal) }}</span>
-        </button>
       </div>
       <div ref="lyricStageRef" class="lyric-stage-lines">
         <template v-if="lyricLines.length">
@@ -1745,58 +1680,6 @@ onMounted(async () => {
         <div v-else class="lyric-stage-line lyric-stage-empty">暂无歌词</div>
       </div>
     </div>
-
-    <Transition name="comment-drawer">
-      <aside v-if="commentOpen" class="comment-panel" @click.stop>
-        <header class="comment-head">
-          <strong>评论</strong>
-          <span v-if="commentTotal" class="comment-total">{{ formatCount(commentTotal) }}</span>
-          <button type="button" class="comment-close" aria-label="收起评论" @click="closeComments">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>
-        </header>
-        <div class="comment-body">
-          <p v-if="commentLoading && !commentHot.length && !commentLatest.length" class="comment-tip">评论加载中…</p>
-          <p v-else-if="commentError && !commentHot.length && !commentLatest.length" class="comment-tip">{{ commentError }}</p>
-          <template v-else-if="commentHot.length || commentLatest.length">
-            <template v-if="commentHot.length">
-              <p class="comment-section">热门评论</p>
-              <article v-for="item in commentHot" :key="`hot-${item.id}`" class="comment-item">
-                <img v-if="item.avatar" class="comment-avatar" :src="item.avatar" alt="" loading="lazy" referrerpolicy="no-referrer" />
-                <div class="comment-main">
-                  <div class="comment-meta">
-                    <span class="comment-name">{{ item.nickname }}</span>
-                    <span v-if="item.location" class="comment-location">{{ item.location }}</span>
-                    <span v-if="item.liked" class="comment-like">♥ {{ formatCount(item.liked) }}</span>
-                  </div>
-                  <p class="comment-text">{{ item.content }}</p>
-                </div>
-              </article>
-            </template>
-            <template v-if="commentLatest.length">
-              <p class="comment-section">最新评论</p>
-              <article v-for="item in commentLatest" :key="`latest-${item.id}`" class="comment-item">
-                <img v-if="item.avatar" class="comment-avatar" :src="item.avatar" alt="" loading="lazy" referrerpolicy="no-referrer" />
-                <div class="comment-main">
-                  <div class="comment-meta">
-                    <span class="comment-name">{{ item.nickname }}</span>
-                    <span v-if="item.location" class="comment-location">{{ item.location }}</span>
-                    <span v-if="item.liked" class="comment-like">♥ {{ formatCount(item.liked) }}</span>
-                  </div>
-                  <p class="comment-text">{{ item.content }}</p>
-                </div>
-              </article>
-            </template>
-            <button v-if="commentMore" type="button" class="lx-btn comment-more" :disabled="commentLoading" @click="loadMoreComments(displayTrack)">
-              {{ commentLoading ? '加载中…' : '加载更多' }}
-            </button>
-          </template>
-          <p v-else class="comment-tip">暂无评论</p>
-        </div>
-      </aside>
-    </Transition>
 
     <p v-if="error" class="error-toast" @click="error = ''">{{ displayError }}</p>
     <svg

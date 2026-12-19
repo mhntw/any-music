@@ -196,13 +196,25 @@ export function pickQuality(track) {
   return '128k'
 }
 
+// 封面地址统一入口：网易云封面在这里收敛成小图，其他来源（酷我、B站、本地）原样返回。
+// 所有封面都经过 normalizeUrl，新增调用点不需要再单独处理尺寸
 export function normalizeUrl(value) {
-  if (typeof value === 'string') return /^https?:\/\//.test(value) ? value : ''
+  if (typeof value === 'string') return coverWithSize(/^https?:\/\//.test(value) ? value : '')
   if (value && typeof value === 'object') {
     const url = value.url || value.pic || value.cover || value.data
-    if (typeof url === 'string' && /^https?:\/\//.test(url)) return url
+    if (typeof url === 'string' && /^https?:\/\//.test(url)) return coverWithSize(url)
   }
   return ''
+}
+
+// 封面统一取小图：网易云支持 ?param=宽y高，原图常在 1000px 以上，用于 40~200px 的展示没有必要。
+// 只处理网易云域名，其他音源（酷我、B站、本地）的地址保持原样
+const COVER_HOST = /^https?:\/\/[a-z0-9-]+\.music\.126\.net\//i
+
+export function coverWithSize(url, size = 400) {
+  if (typeof url !== 'string' || !COVER_HOST.test(url)) return url
+  if (/[?&]param=/.test(url)) return url
+  return `${url}${url.includes('?') ? '&' : '?'}param=${size}y${size}`
 }
 
 export function normalizeLyric(value) {

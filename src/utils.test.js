@@ -21,6 +21,7 @@ import {
   nextQueueIndex,
   nextSequentialIndex,
   normalizeStoredTrack,
+  coverWithSize,
   locateOrInsertTrack,
   serializeQueue,
   parseStoredQueue,
@@ -149,6 +150,15 @@ test('normalizeUrl 只放行 http/https', () => {
   assert.equal(normalizeUrl({ url: 'http://u.com/a.jpg', cover: 'x' }), 'http://u.com/a.jpg')
   assert.equal(normalizeUrl({ url: 'javascript:alert(1)' }), '')
   assert.equal(normalizeUrl(null), '')
+  // 网易云封面在统一入口就算好尺寸，其他域名保持原样
+  assert.equal(
+    normalizeUrl('https://p1.music.126.net/a/b.jpg'),
+    'https://p1.music.126.net/a/b.jpg?param=400y400',
+  )
+  assert.equal(
+    normalizeUrl({ pic: 'https://p2.music.126.net/c.jpg' }),
+    'https://p2.music.126.net/c.jpg?param=400y400',
+  )
 })
 
 test('normalizeLyric 兼容字符串与对象', () => {
@@ -222,6 +232,30 @@ test('normalizeStoredTrack 只接受带 id 的对象', () => {
   assert.equal(normalizeStoredTrack('a'), null)
   assert.equal(normalizeStoredTrack(null), null)
   assert.equal(normalizeStoredTrack([]), null)
+})
+
+test('coverWithSize 只给网易云封面加尺寸参数', () => {
+  assert.equal(
+    coverWithSize('https://p1.music.126.net/abc/def.jpg'),
+    'https://p1.music.126.net/abc/def.jpg?param=400y400',
+  )
+  assert.equal(
+    coverWithSize('http://p2.music.126.net/x.jpg', 300),
+    'http://p2.music.126.net/x.jpg?param=300y300',
+  )
+  // 已有查询串用 & 连接；已经带 param 的不重复添加
+  assert.equal(
+    coverWithSize('https://p1.music.126.net/x.jpg?imageView=1'),
+    'https://p1.music.126.net/x.jpg?imageView=1&param=400y400',
+  )
+  assert.equal(
+    coverWithSize('https://p1.music.126.net/x.jpg?param=200y200'),
+    'https://p1.music.126.net/x.jpg?param=200y200',
+  )
+  // 其他来源、本地 data URL、空值保持原样
+  assert.equal(coverWithSize('https://img1.kwcdn.kuwo.cn/a.jpg'), 'https://img1.kwcdn.kuwo.cn/a.jpg')
+  assert.equal(coverWithSize('data:image/png;base64,AAA'), 'data:image/png;base64,AAA')
+  assert.equal(coverWithSize(''), '')
 })
 
 test('locateOrInsertTrack 单曲播放插到当前曲之后', () => {

@@ -323,10 +323,43 @@ pub(crate) struct LocalMedia {
     lyric: Option<String>,
 }
 
+// 本地内嵌封面统一缩到 400px 再编码成 JPEG：原图常见 1000px 以上，
+// 直接转 base64 传进页面会占用大量内存；原图本来就小则原样返回，避免二次压缩
+const LOCAL_COVER_MAX: u32 = 400;
+const LOCAL_COVER_QUALITY: u8 = 80;
+
+fn cover_data_url(bytes: &[u8], mime: &str) -> String {
+    use base64::Engine as _;
+    use std::io::Cursor;
+
+    let encode = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
+    if let Ok(image) = image::load_from_memory(bytes) {
+        if image.width() <= LOCAL_COVER_MAX && image.height() <= LOCAL_COVER_MAX {
+            return format!("data:{mime};base64,{}", encode(bytes));
+        }
+        let scaled = image.resize(
+            LOCAL_COVER_MAX,
+            LOCAL_COVER_MAX,
+            image::imageops::FilterType::Lanczos3,
+        );
+        let mut out = Vec::new();
+        let encoded = image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut Cursor::new(&mut out),
+            LOCAL_COVER_QUALITY,
+        )
+        .encode_image(&scaled.to_rgb8())
+        .is_ok();
+        if encoded {
+            return format!("data:image/jpeg;base64,{}", encode(&out));
+        }
+    }
+    // 解码失败（格式异常）时退回原图，至少不让封面丢失
+    format!("data:{mime};base64,{}", encode(bytes))
+}
+
 #[tauri::command]
 pub async fn get_local_media(window: tauri::Window, path: String) -> Result<LocalMedia, String> {
     ensure_main(&window)?;
-    use base64::Engine as _;
     use lofty::file::TaggedFileExt;
     use lofty::tag::ItemKey;
 
@@ -337,7 +370,6 @@ pub async fn get_local_media(window: tauri::Window, path: String) -> Result<Loca
 
     let mut cover = None;
     let mut lyric = None;
-    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
 
     if let Ok(tagged) = lofty::read_from_path(&file_path) {
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
@@ -354,7 +386,7 @@ pub async fn get_local_media(window: tauri::Window, path: String) -> Result<Loca
                     .mime_type()
                     .map(|mime| mime.as_str().to_string())
                     .unwrap_or_else(|| "image/jpeg".to_string());
-                cover = Some(format!("data:{mime};base64,{}", encode(picture.data())));
+                cover = Some(cover_data_url(picture.data(), &mime));
             }
         }
     }
@@ -377,7 +409,7 @@ pub async fn get_local_media(window: tauri::Window, path: String) -> Result<Loca
                 } else {
                     "image/jpeg"
                 };
-                cover = Some(format!("data:{mime};base64,{}", encode(&bytes)));
+                cover = Some(cover_data_url(&bytes, mime));
                 break;
             }
         }
@@ -511,5 +543,45 @@ mod tests {
         std::fs::write(&path, [ftyp, moov].concat()).expect("write probe");
         assert_eq!(mp4_movie_duration(&path), Some(342));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cover_data_url_shrinks_large_image() {
+        let image = image::RgbaImage::from_fn(800, 600, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
+        });
+        let mut png = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+
+        let url = cover_data_url(&png, "image/png");
+        assert!(url.starts_with("data:image/jpeg;base64,"));
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(url.trim_start_matches("data:image/jpeg;base64,"))
+            .expect("decode base64");
+        let decoded = image::load_from_memory(&bytes).expect("load jpeg");
+        // 800x600 等比缩到长边 400
+        assert_eq!((decoded.width(), decoded.height()), (400, 300));
+    }
+
+    #[test]
+    fn cover_data_url_keeps_small_image() {
+        let image = image::RgbImage::from_pixel(200, 200, image::Rgb([10, 20, 30]));
+        let mut png = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+
+        let url = cover_data_url(&png, "image/png");
+        // 原图不超过 400px：保留原始编码，不做二次压缩
+        assert_eq!(
+            url,
+            format!("data:image/png;base64,{}", {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(&png)
+            })
+        );
     }
 }

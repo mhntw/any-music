@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { intervalSeconds, normalizeMatchText } from './match'
-import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl, shuffleBySeed, daySeed, artistKeysOf, mixQueueGroups, mergeFillQueue, shouldCountSkip } from './utils'
+import { friendlyError, guessTrackKey, resolvedKey, saveJson, shuffleList, normalizeUrl, shuffleBySeed, daySeed, artistKeysOf, mixQueueGroups, mergeFillQueue, shouldCountSkip, coverWithSize } from './utils'
 import guessCover1 from './assets/guess-cover-1.jpg'
 import guessCover2 from './assets/guess-cover-2.jpg'
 import guessCover3 from './assets/guess-cover-jay.jpg'
@@ -94,6 +94,8 @@ export function useGuess(options = {}) {
   }
   const guessCovers = ref(readGuessCoversCache())
   let guessCoversLoading = false
+  // 当天封面取自哪一天的种子：回首页时同一天不再重复解析，跨天自动换一批
+  let guessCoversDay = ''
 
   // 内置封面：邓丽君、罗大佑、周杰伦、崔健的经典专辑封面，无缓存时兜底展示
   const FALLBACK_COVERS = [guessCover1, guessCover2, guessCover3, guessCover4]
@@ -510,7 +512,12 @@ export function useGuess(options = {}) {
       const raw = localStorage.getItem(GUESS_COVERS_KEY)
       if (!raw) return []
       const list = JSON.parse(raw)
-      return Array.isArray(list) ? list.filter(item => typeof item === 'string').slice(0, 4) : []
+      if (!Array.isArray(list)) return []
+      // 旧缓存里可能是网易云大图，读取时统一按展示尺寸降级
+      return list
+        .filter(item => typeof item === 'string')
+        .map(item => coverWithSize(item))
+        .slice(0, 4)
     } catch (_) {
       return []
     }
@@ -542,9 +549,12 @@ export function useGuess(options = {}) {
   // 用当天日期做洗牌种子：同一天内容没变就不跳动，跨天自动换一批
   async function loadGuessCovers() {
     if (guessCoversLoading) return
+    const today = daySeed()
+    // 同一天内容固定，已经取过就直接用缓存，避免每次回首页都重跑一轮解析
+    if (guessCoversDay === today && guessCovers.value.length) return
     const picks = []
     const seen = new Set()
-    for (const track of shuffleBySeed([...tempList.value, ...favorites.value], daySeed())) {
+    for (const track of shuffleBySeed([...tempList.value, ...favorites.value], today)) {
       if (!track?.id) continue
       const key = guessTrackKey(track)
       if (seen.has(key)) continue
@@ -554,6 +564,7 @@ export function useGuess(options = {}) {
     }
     if (!picks.length) {
       guessCovers.value = []
+      guessCoversDay = ''
       saveGuessCoversCache([])
       return
     }
@@ -567,6 +578,7 @@ export function useGuess(options = {}) {
       if (covers.length) {
         guessCovers.value = covers
         saveGuessCoversCache(covers)
+        guessCoversDay = today
       }
     } finally {
       guessCoversLoading = false

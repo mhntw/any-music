@@ -48,8 +48,8 @@
   --bg-toast-danger: rgba(60, 24, 30, .96);
   --border: rgba(255, 255, 255, 0.12);
   --border-soft: rgba(255, 255, 255, .07);
-  /* 区域之间的分割线：用暗色阴影感代替白色亮线 */
-  --separator: rgba(0, 0, 0, .32);
+  /* 分隔线：只在层级交接处做淡收边，层次主要靠侧栏底色差表达 */
+  --separator: rgba(0, 0, 0, .14);
   --border-danger: rgba(255, 107, 107, 0.35);
   --overlay: rgba(0, 0, 0, .55);
   --shadow: rgba(0, 0, 0, .45);
@@ -69,7 +69,7 @@ button, input { font: inherit; }
   display: flex; height: 100vh; overflow: hidden;
   background-color: var(--bg-color, #1a1c22);
   /* 轻微暗角即可，避免四周压成黑色后和封面色脱节 */
-  background-image: radial-gradient(circle at center, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, .45) 100%);
+  background-image: radial-gradient(circle at center, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, .28) 100%);
   transition: background-color 1s ease;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -82,7 +82,8 @@ button, input { font: inherit; }
   width: 168px;
   display: flex; flex-direction: column;
   padding: 22px 10px 12px;
-  background: transparent;
+  /* 侧栏比内容区略暗一档，靠色差分层；分割线只做收边 */
+  background: rgba(0, 0, 0, .12);
   border-right: 1px solid var(--separator);
 }
 .brand {
@@ -739,8 +740,8 @@ dialog.lx-modal::backdrop { background: var(--overlay); }
   background: rgba(var(--bg-rgb, 26, 28, 34), .5);
   border-top: 1px solid var(--separator);
   transition: background-color 1s ease;
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(115%);
+  backdrop-filter: blur(20px) saturate(115%);
 }
 .player-idle { opacity: .72; }
 /* 底栏：左侧信息、中间控制键绝对居中、右侧功能键，避免受两侧宽度影响 */

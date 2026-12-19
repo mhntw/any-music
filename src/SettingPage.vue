@@ -70,27 +70,21 @@ function openUpdatePage() {
     <dl>
       <SourceSettings :source="source" :actions="sourceActions" />
 
-      <dt>界面</dt>
-      <dd>
-        <label class="lx-check" v-if="isMac">
-          <input
-            type="checkbox"
-            :checked="settings.trayLyric"
-            @change="updateSetting('trayLyric', $event.target.checked)"
-          />
-          <span class="lx-check-box"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
-          <span class="lx-check-label">菜单栏歌词<span class="lx-check-desc">macOS 菜单栏显示当前歌词</span></span>
-        </label>
-        <label class="lx-check">
-          <input
-            type="checkbox"
-            :checked="settings.coverBackground"
-            @change="updateSetting('coverBackground', $event.target.checked)"
-          />
-          <span class="lx-check-box"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
-          <span class="lx-check-label">封面动态背景<span class="lx-check-desc">跟随封面颜色渐变背景</span></span>
-        </label>
-      </dd>
+      <!-- 歌词区块目前只有菜单栏歌词，非 macOS 不渲染空分组 -->
+      <template v-if="isMac">
+        <dt>歌词</dt>
+        <dd>
+          <label class="lx-check">
+            <input
+              type="checkbox"
+              :checked="settings.trayLyric"
+              @change="updateSetting('trayLyric', $event.target.checked)"
+            />
+            <span class="lx-check-box"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-check-true" /></svg></span>
+            <span class="lx-check-label">菜单栏歌词<span class="lx-check-desc">macOS 菜单栏显示当前歌词</span></span>
+          </label>
+        </dd>
+      </template>
 
       <!-- 云同步依赖桌面端的设置流程，Android 版暂不提供 -->
       <template v-if="!isAndroid">

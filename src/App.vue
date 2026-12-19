@@ -173,7 +173,6 @@ const LAST_TRACK_KEY = 'any-music-last-track'
 const settings = ref({
   playMode: 'list',
   trayLyric: false,
-  coverBackground: true,
   volume: 1,
   muted: false,
 })
@@ -194,9 +193,8 @@ function loadSettings() {
   if (typeof settings.value.trayLyric !== 'boolean') {
     settings.value.trayLyric = false
   }
-  if (typeof settings.value.coverBackground !== 'boolean') {
-    settings.value.coverBackground = true
-  }
+  // 封面动态背景已改为始终开启，清理旧开关字段
+  delete settings.value.coverBackground
   // 音量限制在 0~1，兼容旧版本没有该字段的设置
   const volume = Number(settings.value.volume)
   settings.value.volume = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1
@@ -974,7 +972,7 @@ watch(
 
 // 封面动态背景：按封面 URL 缓存颜色，快速切歌时丢弃过期结果
 const DEFAULT_BG = '#1a1c22'
-const COVER_COLOR_KEY = 'any-music-cover-colors-v3'
+const COVER_COLOR_KEY = 'any-music-cover-colors-v6'
 const bgColor = ref(DEFAULT_BG)
 // 顶栏/侧栏/底栏共用封面色，转成 rgb 供 rgba() 使用
 const bgRgb = computed(() => {
@@ -990,9 +988,12 @@ let guessPrefetchTimer = 0
 
 // 颜色缓存持久化，重启后同一封面不再重复下载取色
 try {
-  // 取色算法已调整，旧缓存作废
+  // 取色算法已调整（中心加权、避开品牌色），旧缓存作废
   localStorage.removeItem('any-music-cover-colors')
   localStorage.removeItem('any-music-cover-colors-v2')
+  localStorage.removeItem('any-music-cover-colors-v3')
+  localStorage.removeItem('any-music-cover-colors-v4')
+  localStorage.removeItem('any-music-cover-colors-v5')
   const saved = JSON.parse(localStorage.getItem(COVER_COLOR_KEY) || '{}')
   if (saved && typeof saved === 'object') {
     for (const [url, color] of Object.entries(saved)) {
@@ -1021,47 +1022,50 @@ async function loadCoverColor(cover, cacheable, seq) {
   } catch (_) {}
 }
 
+let bgColorPending = false
+
+function applyCoverBackground() {
+  clearTimeout(bgColorTimer)
+  const track = displayTrack.value
+  const cover = currentCover.value
+  // 取不到封面或取色失败都不动，保留当前背景
+  if (!track || !cover) return
+  const seq = ++bgColorSeq
+  // 本地音乐封面是超长 data URL，不放进缓存，避免占满 localStorage
+  const cacheable = !cover.startsWith('data:')
+  const cached = cacheable ? bgColorCache.get(cover) : ''
+  if (cached) {
+    bgColor.value = cached
+    return
+  }
+  // 连续切歌时只处理最后一首，避免无效的下载和取色
+  bgColorTimer = setTimeout(() => {
+    if (seq !== bgColorSeq) return
+    // 窗口不可见时不取色，等重新可见再由 onVisibilityChange 补一次
+    if (document.hidden) {
+      bgColorPending = true
+      return
+    }
+    void loadCoverColor(cover, cacheable, seq)
+  }, 200)
+}
+
 watch(
   [
     currentCover,
     () => displayTrack.value?.id,
-    () => Boolean(extras.value[resolvedKey(displayTrack.value)]),
-    () => settings.value.coverBackground,
   ],
-  () => {
-    clearTimeout(bgColorTimer)
-    if (!settings.value.coverBackground) {
-      bgColorSeq += 1
-      bgColor.value = DEFAULT_BG
-      return
-    }
-    const track = displayTrack.value
-    const cover = currentCover.value
-    if (!track) {
-      bgColor.value = DEFAULT_BG
-      return
-    }
-    if (!cover) {
-      // 新封面还在加载时保留上一首的颜色；确认没有封面才回到默认色
-      if (extras.value[resolvedKey(track)]) bgColor.value = DEFAULT_BG
-      return
-    }
-    const seq = ++bgColorSeq
-    // 本地音乐封面是超长 data URL，不放进缓存，避免占满 localStorage
-    const cacheable = !cover.startsWith('data:')
-    const cached = cacheable ? bgColorCache.get(cover) : ''
-    if (cached) {
-      bgColor.value = cached
-      return
-    }
-    // 连续切歌时只处理最后一首，避免无效的下载和取色
-    bgColorTimer = setTimeout(() => {
-      if (seq !== bgColorSeq || !settings.value.coverBackground) return
-      void loadCoverColor(cover, cacheable, seq)
-    }, 200)
-  },
+  applyCoverBackground,
   { immediate: true },
 )
+
+// 窗口不可见（最小化/托盘）时先不取色，等重新可见再补一次，避免无人观看时白下载封面
+function onVisibilityChange() {
+  if (document.hidden || !bgColorPending) return
+  bgColorPending = false
+  applyCoverBackground()
+}
+document.addEventListener('visibilitychange', onVisibilityChange)
 
 // 歌曲右键菜单：下一首播放 / 喜欢 / 下载
 const ctxMenu = ref(null)
@@ -1181,6 +1185,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('contextmenu', onAppContextMenu)
   window.removeEventListener('click', closeCtxMenu)
   window.removeEventListener('resize', closeCtxMenu)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('blur', closeCtxMenu)
   window.removeEventListener('scroll', closeCtxMenu, true)
   window.removeEventListener('unhandledrejection', onUnhandledRejection)
